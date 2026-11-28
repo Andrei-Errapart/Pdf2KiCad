@@ -44,9 +44,11 @@ Everything not attributed below is invented:
   grid-midpoint snap) and the PDF/A palette tests; the commits "pdf2kicad:
   recover Altium PDFs re-encoded to PDF/A", "pdf2kicad: keep a pinless
   box from taking a neighbour's designator" (the overview and
-  power-diagram pages) and "pdf2kicad: take rotated Altium header values,
-  never pin names" (the oscillator U3); beads Pdf2KiCad-q7x, -3rk, -hec,
-  -01x, -cnf, -0v8 and -gvs; the drawing counts quoted in `README.md`.
+  power-diagram pages), "pdf2kicad: take rotated Altium header values,
+  never pin names" (the oscillator U3) and "pdf2kicad: take a value whose
+  text box grazes the body's bottom edge" (U3 to U7); beads
+  Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf, -0v8 and -gvs; the drawing
+  counts quoted in `README.md`.
 
 ### TE0725 FPGA module, Trenz Electronic
 

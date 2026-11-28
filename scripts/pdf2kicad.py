@@ -2523,7 +2523,8 @@ def assign_values(
                     ) / 2
                 )
                 if (
-                    gap >= 0.0
+                    # Altium's text box may graze the body's bottom edge.
+                    gap >= -GEOM_TOL
                     and gap <= max(3.0, size * 2.8)
                     and horizontal_gap <= max(1.5, size * 1.4)
                     and min(

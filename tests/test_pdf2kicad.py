@@ -4144,6 +4144,50 @@ class AltiumValueTests(unittest.TestCase):
             ["1", "2", "3", "4", "5"],
         )
 
+    def test_value_grazing_the_bottom_edge_is_the_value(self):
+        # Altium prints a value below the body with the top of its text
+        # box a few hundredths of a millimetre above the body's bottom
+        # edge.  It was missed, and the part came out as "U"
+        # (Pdf2KiCad-0v8).
+        page = self._boxed_part(
+            "U7",
+            left=[None, ("1", "VIN"), ("2", "EN")],
+            right=[None, ("3", "VOUT"), ("4", "NC")],
+            y0=55.0,
+            height=12.5,
+        )
+        value = altium_text("ZQ8813-33", 100.0, 67.46, 113.5, 69.99,
+                            "#000080")
+        page["texts"].append(value)
+        semantic = decode_altium_page(page)
+        self.assertEqual(
+            [(c["reference"], c["value"]) for c in semantic["components"]],
+            [("U7", "ZQ8813-33")],
+        )
+        self.assertIn(pdf2kicad._text_key(value), semantic["consumed_texts"])
+
+    def test_text_inside_the_body_by_its_bottom_edge_is_not_a_value(self):
+        # A parameter printed inside the body, just above its bottom
+        # edge, is not printed below the body.
+        page = self._boxed_part(
+            "U7",
+            left=[None, ("1", "VIN"), ("2", "EN")],
+            right=[None, ("3", "VOUT"), ("4", "NC")],
+            y0=55.0,
+            height=12.5,
+        )
+        inside = altium_text("ZQ8813-33", 100.5, 64.87, 114.0, 67.4,
+                             "#000080")
+        page["texts"].append(inside)
+        semantic = decode_altium_page(page)
+        self.assertEqual(
+            [(c["reference"], c["value"]) for c in semantic["components"]],
+            [("U7", "U")],
+        )
+        self.assertNotIn(
+            pdf2kicad._text_key(inside), semantic["consumed_texts"]
+        )
+
 
 class AltiumPortTests(unittest.TestCase):
     def _port_polygon(self, x0, y0, x1, y1, tip=2.5):
