@@ -839,6 +839,39 @@ def _outlines_only_touch(first: dict | None, second: dict | None) -> bool:
     )
 
 
+def _leaves_outline(line: dict, cluster: dict) -> bool:
+    """Whether a pin stroke starts inside a body and crosses its outline.
+
+    Some symbols do not end a pin on the body: the two pins of a diode may
+    meet in the middle of its filled triangle.  One end then lies within
+    the body's extent, the other outside it, and the stroke crosses or
+    meets a body stroke on its way out.
+    """
+    first, second = _point(line, 1), _point(line, 2)
+    if _point_in_bbox(first, cluster["bbox"]) == _point_in_bbox(
+        second, cluster["bbox"]
+    ):
+        return False
+
+    def side(point, start, end) -> float:
+        return (
+            (end[0] - start[0]) * (point[1] - start[1])
+            - (end[1] - start[1]) * (point[0] - start[0])
+        )
+
+    for body_line in cluster["body_lines"]:
+        start, end = _point(body_line, 1), _point(body_line, 2)
+        if (
+            side(start, first, second) * side(end, first, second) < 0
+            and side(first, start, end) * side(second, start, end) < 0
+        ) or any(
+            _point_to_segment(point, first, second)[0] <= GEOM_TOL
+            for point in (start, end)
+        ):
+            return True
+    return False
+
+
 def _geometry_clusters(
     page: dict,
     excluded_indexes: set[int],
@@ -1049,6 +1082,7 @@ def _geometry_clusters(
         ):
             continue
         candidates = []
+        crossed = []
         for cluster_index, cluster in enumerate(clusters):
             distance = min(
                 _point_to_segment(
@@ -1061,6 +1095,11 @@ def _geometry_clusters(
             )
             if distance <= GEOM_TOL:
                 candidates.append((distance, cluster_index))
+            elif page.get("flavor") == "altium" and _leaves_outline(
+                line, cluster
+            ):
+                crossed.append((distance, cluster_index))
+        candidates = candidates or crossed
         if not candidates:
             continue
         _distance_score, cluster_index = min(candidates)

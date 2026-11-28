@@ -109,7 +109,9 @@ Everything not attributed below is invented:
   pin's row" (header JP1), "pdf2kicad: take rotated Altium header
   values, never pin names" (B12, JP3 and pin labels read as designators),
   "pdf2kicad: keep Altium pin names inside a body from becoming
-  designators" (the display module JP3, its pin labels, D2 and R4) and
-  "pdf_dump: read Altium bodies drawn as one closed path" (11 resistors);
+  designators" (the display module JP3, its pin labels, D2 and R4),
+  "pdf_dump: read Altium bodies drawn as one closed path" (11 resistors)
+  and "pdf2kicad: keep pins that start inside an Altium symbol's outline"
+  (D1 and D2);
   beads Pdf2KiCad-8k5, -2gk, -9i6, -ehx and -xyc; the drawing counts
   quoted in `README.md`.

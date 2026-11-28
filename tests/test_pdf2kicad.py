@@ -5560,6 +5560,103 @@ class AltiumClosedOutlineTests(unittest.TestCase):
         )
 
 
+class AltiumInnerPinTests(unittest.TestCase):
+    """Pins that start inside the symbol's outline instead of on it."""
+
+    @staticmethod
+    def _diode_lines(inner=119.9):
+        # A horizontal diode: a filled triangle, its bar, and two pins that
+        # meet inside the triangle, crossing its base and its tip.  With an
+        # ``inner`` of None the pins end on the outline, as most symbols'.
+        art, row = "#0000ff", 50.0
+        left, right = (119.2, 120.5) if inner is None else (inner, inner)
+        triangle = [(119.2, 49.0), (120.5, row), (119.2, 51.0),
+                    (119.2, 49.0)]
+        return [
+            altium_line("#000080", 110.0, row, 117.4, row),
+            altium_line("#000080", 122.4, row, 130.0, row),
+            altium_line("#000000", left, row, 117.4, row),
+            altium_line("#000000", right, row, 122.4, row),
+            *(altium_line(art, *start, *end, fill=art)
+              for start, end in zip(triangle, triangle[1:])),
+            altium_line(art, 120.5, 49.0, 120.5, 51.0),
+        ]
+
+    @classmethod
+    def _decode(cls, lines):
+        return decode_altium_page(altium_page(lines=lines, texts=[
+            altium_text("D7", 118.0, 45.4, 120.8, 47.7, "#000080"),
+        ]))
+
+    def _pins(self, lines):
+        (diode,) = self._decode(lines)["components"]
+        self.assertEqual(diode["reference"], "D7")
+        return sorted((pin["hot"]["x"], pin["hot"]["y"])
+                      for pin in diode["pins"])
+
+    def test_diode_with_pins_on_its_outline_has_both(self):
+        self.assertEqual(self._pins(self._diode_lines(inner=None)),
+                         [(117.4, 50.0), (122.4, 50.0)])
+
+    def test_diode_with_pins_meeting_inside_its_outline_has_both(self):
+        # Pdf2KiCad-2gk: neither pin ended near a body stroke, so the diode
+        # came out without pins and its wires unconnected.
+        self.assertEqual(self._pins(self._diode_lines()),
+                         [(117.4, 50.0), (122.4, 50.0)])
+
+    def test_inner_pins_and_body_strokes_are_consumed(self):
+        semantic = self._decode(self._diode_lines())
+        # All but the two wires.
+        self.assertEqual(semantic["semantic_lines"], set(range(2, 8)))
+
+    def test_stroke_across_the_whole_outline_is_not_a_pin(self):
+        lines = self._diode_lines()
+        lines.append(altium_line("#000000", 119.4, 47.9, 119.4, 52.1))
+        self.assertEqual(self._pins(lines),
+                         [(117.4, 50.0), (122.4, 50.0)])
+
+    def test_stroke_inside_the_outline_is_not_a_pin(self):
+        # A polarity mark drawn inside a box of art, crossing none of it.
+        art = "#0000ff"
+        corners = [(60.0, 40.0), (61.8, 40.0), (61.8, 43.0), (60.0, 43.0),
+                   (60.0, 40.0)]
+        lines = [
+            altium_line(art, *start, *end)
+            for start, end in zip(corners, corners[1:])
+        ] + [
+            altium_line("#000000", 60.9, 40.0, 60.9, 37.4),
+            altium_line("#000000", 60.9, 43.0, 60.9, 45.6),
+            altium_line("#000000", 60.4, 41.5, 61.4, 41.5),
+        ]
+        page = altium_page(lines=lines)
+        pdf_dump.normalize_altium_page(page)
+        (cluster,) = pdf2kicad._geometry_clusters(page, set())
+        self.assertEqual(len(cluster["pin_lines"]), 2)
+
+    def test_pin_reaching_into_a_neighbour_stays_with_its_own_body(self):
+        # The right pin of a resistor ends on the resistor's body and its
+        # free end inside the outline of the diode beside it.
+        art, row = "#0000ff", 50.0
+        corners = [(114.0, 49.5), (116.6, 49.5), (116.6, 50.5),
+                   (114.0, 50.5), (114.0, 49.5)]
+        lines = [
+            altium_line(art, *start, *end)
+            for start, end in zip(corners, corners[1:])
+        ] + [
+            altium_line("#000000", 114.0, row, 111.4, row),
+            altium_line("#000000", 116.6, row, 119.5, row),
+            *self._diode_lines()[3:],
+        ]
+        page = altium_page(lines=lines)
+        pdf_dump.normalize_altium_page(page)
+        clusters = pdf2kicad._geometry_clusters(page, set())
+        self.assertEqual(
+            sorted((cluster["bbox"]["x0"], len(cluster["pin_lines"]))
+                   for cluster in clusters),
+            [(114.0, 2), (119.2, 1)],
+        )
+
+
 class AltiumDesignatorPairingTests(unittest.TestCase):
     @staticmethod
     def _logo_box(x0, y0, x1, y1):
