@@ -4049,7 +4049,9 @@ def rename_duplicate_references(
     A PDF of a multi-channel or alternate-assembly design can print the same
     logical designator on several pages; KiCad would fold those symbols into
     one component and corrupt the netlist.  Members of a detected multi-unit
-    group intentionally share their reference and are left alone.
+    group intentionally share their reference and are left alone; together
+    they count as the first claimant of the group's base designator, so a
+    pinless box that prints it takes a suffix.
 
     Parts with pins are numbered before pinless ones, each in page order,
     so a pinless box that prints a part's designator, such as a block on an
@@ -4068,7 +4070,7 @@ def rename_duplicate_references(
     # A stable sort: page order holds among parts with pins and among
     # pinless ones.
     components.sort(key=lambda component: not component.get("pins"))
-    seen: dict[str, int] = {}
+    seen = {base: 1 for base in multi_unit_groups}
     renamed: dict[str, int] = {}
     for component in components:
         if id(component) in multi_unit_members:

@@ -85,9 +85,9 @@ KiCad's native do-not-populate state; because a gray pin stub and a gray
 body edge share colour and width, a stroke counts as a pin only when one of
 its ends hangs free of the rest of the part. Multi-channel designs can print
 one logical designator on several pages; duplicates are suffixed (`R13_2`)
-to keep the flat project annotation-unique. Parts with pins come before
-pinless boxes in that numbering, so an overview block does not take a part's
-designator. Circles that only touch, such as test points stacked on a 2.54 mm
+to keep the flat project annotation-unique. A multi-unit part counts first
+and parts with pins come before pinless boxes in that numbering, so an
+overview block does not take a part's designator. Circles that only touch, such as test points stacked on a 2.54 mm
 pitch, stay separate symbols, and an output pin drawn behind an inversion
 bubble on a slanted edge is kept. Buses and bus entries are not yet
 recovered; per-object color overrides fall back to residual graphics.

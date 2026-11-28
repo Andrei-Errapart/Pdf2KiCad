@@ -48,17 +48,24 @@ Everything not attributed below is invented:
   never pin names" (the oscillator U3), "pdf2kicad: take a value whose
   text box grazes the body's bottom edge" (U3 to U7), "pdf2kicad: take
   Altium ordering codes, Consolas values and P headers" (U2 and the
-  overview page) and "pdf2kicad: keep a repeated designator on the part
+  overview page), "pdf2kicad: keep a repeated designator on the part
   with pins" (J1, J2 and J3 on the overview, power-diagram and B2B
-  connectors pages); beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf, -0v8,
-  -gvs and -12r; the drawing counts quoted in `README.md`.
+  connectors pages) and "pdf2kicad: keep a multi-unit part's designator
+  from a pinless box" (U1); beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
+  -0v8, -gvs, -12r, -1ul, -7tl, -9i6 and -xhf; the drawing counts quoted
+  in `README.md`.
 
 ### TE0725 FPGA module, Trenz Electronic
 
 - File used: `SCH-TE0725-04-72C-1-A.PDF` (REV04, variant 72C-1-A),
-  <https://www.trenz-electronic.de/trenzdownloads/Trenz_Electronic/Modules_and_Module_Carriers/3.5x7.3/TE0725/REV04/Documents/SCH-TE0725-04-72C-1-A.PDF>.
-- Used in: beads Pdf2KiCad-90z and -01x (the not-fitted R23/R24 on page 9)
-  and -9i6 (the J3 jumper, D1.1/D4.2 and RD_C_P notes).
+  <https://www.trenz-electronic.de/trenzdownloads/Trenz_Electronic/Modules_and_Module_Carriers/3.5x7.3/TE0725/REV04/Documents/SCH-TE0725-04-72C-1-A.PDF>,
+  SHA-256
+  `b76dcd0e98ae74ea2521591a9aea58de918a8e841c53ca7b75ceb90da8950dfb` as
+  downloaded on 2026-11-29.
+- Used in: the commit "pdf2kicad: keep a multi-unit part's designator from
+  a pinless box" (U1); beads Pdf2KiCad-90z and -01x (the not-fitted
+  R23/R24 on page 9), -9i6 (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
+  -1ul and -7tl.
 
 ### WeAct STM32G474 core board V10, WeAct Studio
 
@@ -72,8 +79,8 @@ Everything not attributed below is invented:
   pin's row" (headers P1, P2 and P3), "pdf2kicad: take rotated Altium
   header values, never pin names" (U1, U2, U3 and J1) and "pdf2kicad:
   take Altium ordering codes, Consolas values and P headers" (P2, P3, R8
-  and the passives); beads Pdf2KiCad-4ic (dual-row header numbering) and
-  -gvs; the drawing counts quoted in `README.md`.
+  and the passives); beads Pdf2KiCad-4ic (dual-row header numbering),
+  -gvs, -sxq, -0yo and -xyc; the drawing counts quoted in `README.md`.
 
 ### ESP32-C3 0.42" OLED board, 01Space
 
@@ -82,8 +89,10 @@ Everything not attributed below is invented:
   <https://github.com/01Space/ESP32-C3-0.42LCD/blob/main/Schematic/ESP32-C3-0.42OED%20Schematic.pdf>,
   git blob `dffa791bb873d0c6420986f44ecd2ff5ae1327ae`, SHA-256
   `7be47a67c62b214e4954681fcfc195ad275532ba8e831e67387c4b3c17de1203`.
+- The file has no producer metadata, so it is converted with
+  `--flavor altium`; read automatically, nothing is recovered from it.
 - Used in: the commit "pdf2kicad: recover Altium PDFs re-encoded to PDF/A";
-  the drawing counts quoted in `README.md`.
+  beads Pdf2KiCad-4ba and -0yo; the drawing counts quoted in `README.md`.
 
 ### ESP32-C3 ABrobot OLED board, zhuhai-esp
 
@@ -98,4 +107,5 @@ Everything not attributed below is invented:
   values, never pin names" (B12, JP3 and pin labels read as designators)
   and "pdf2kicad: keep Altium pin names inside a body from becoming
   designators" (the display module JP3, its pin labels, D2 and R4);
-  beads Pdf2KiCad-8k5 and -2gk; the drawing counts quoted in `README.md`.
+  beads Pdf2KiCad-8k5, -2gk, -9i6, -ehx and -xyc; the drawing counts
+  quoted in `README.md`.

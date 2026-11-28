@@ -4936,6 +4936,83 @@ class AltiumDuplicateReferenceTests(unittest.TestCase):
         self.assertEqual(unit_a["reference"], "U4")
         self.assertEqual(unit_b["reference"], "U4")
 
+    def test_pinless_boxes_leave_base_designator_to_multi_unit_part(self):
+        # Pinless boxes before and after the units print the bare base
+        # designator of the part the units merge into.
+        pin = {"number": "1", "hot": {"x": 20.0, "y": 35.0}}
+        overview = {"reference": "U9", "pins": []}
+        diagram = {"reference": "U9", "pins": []}
+        unit_a = {"reference": "U9A", "pins": [pin], "value": "OPAMP"}
+        unit_b = {"reference": "U9B", "pins": [pin], "value": "OPAMP"}
+        semantics = [{"components": [overview]},
+                     {"components": [unit_a, unit_b]},
+                     {"components": [diagram]}]
+        groups = pdf2kicad.detect_multi_units(semantics)
+        renamed = pdf2kicad.rename_duplicate_references(semantics, groups)
+        self.assertEqual(groups, {"U9": [unit_a, unit_b]})
+        self.assertEqual(
+            [(unit["reference"], unit["source_reference"])
+             for unit in (unit_a, unit_b)],
+            [("U9", "U9A"), ("U9", "U9B")],
+        )
+        self.assertEqual(
+            [(box["reference"], box.get("source_reference"))
+             for box in (overview, diagram)],
+            [("U9_2", "U9"), ("U9_3", "U9")],
+        )
+        # The part counts once, however many units it has.
+        self.assertEqual(renamed, {"U9": 3})
+
+    def test_multi_unit_part_does_not_count_as_renamed_by_itself(self):
+        pin = {"number": "1", "hot": {"x": 20.0, "y": 35.0}}
+        unit_a = {"reference": "Q3A", "pins": [pin], "value": "DUAL"}
+        unit_b = {"reference": "Q3B", "pins": [pin], "value": "DUAL"}
+        other = {"reference": "Q4", "pins": [pin]}
+        semantics = [{"components": [unit_a, unit_b, other]}]
+        groups = pdf2kicad.detect_multi_units(semantics)
+        renamed = pdf2kicad.rename_duplicate_references(semantics, groups)
+        self.assertEqual(list(groups), ["Q3"])
+        self.assertEqual(other["reference"], "Q4")
+        self.assertEqual(renamed, {})
+
+    def test_pinless_box_keeps_base_designator_of_unmerged_units(self):
+        # Two channels repeat both unit designators, so the units are not
+        # merged and only the box claims the bare one.
+        pin = {"number": "1", "hot": {"x": 20.0, "y": 35.0}}
+        box = {"reference": "U9", "pins": []}
+        channels = [
+            [{"reference": reference, "pins": [pin]}
+             for reference in ("U9A", "U9B")]
+            for _channel in range(2)
+        ]
+        semantics = [{"components": [box]}] + [
+            {"components": units} for units in channels
+        ]
+        groups = pdf2kicad.detect_multi_units(semantics)
+        pdf2kicad.rename_duplicate_references(semantics, groups)
+        self.assertEqual(groups, {})
+        self.assertEqual(box["reference"], "U9")
+        self.assertEqual(
+            [[unit["reference"] for unit in units] for units in channels],
+            [["U9A", "U9B"], ["U9A_2", "U9B_2"]],
+        )
+
+    def test_part_with_pins_beside_lettered_parts_keeps_base_designator(self):
+        # The bare designator's pins veto the merge, so the part with pins
+        # ranks before the earlier pinless box as it does without units.
+        pin = {"number": "1", "hot": {"x": 20.0, "y": 35.0}}
+        box = {"reference": "U9", "pins": []}
+        parts = [{"reference": reference, "pins": [pin]}
+                 for reference in ("U9", "U9A", "U9B")]
+        semantics = [{"components": [box]}, {"components": parts}]
+        groups = pdf2kicad.detect_multi_units(semantics)
+        renamed = pdf2kicad.rename_duplicate_references(semantics, groups)
+        self.assertEqual(groups, {})
+        self.assertEqual([part["reference"] for part in parts],
+                         ["U9", "U9A", "U9B"])
+        self.assertEqual(box["reference"], "U9_2")
+        self.assertEqual(renamed, {"U9": 2})
+
 
 class AltiumPageDecodeTests(unittest.TestCase):
     @staticmethod
