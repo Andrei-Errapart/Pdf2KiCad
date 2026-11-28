@@ -50,8 +50,9 @@ Everything not attributed below is invented:
   Altium ordering codes, Consolas values and P headers" (U2 and the
   overview page), "pdf2kicad: keep a repeated designator on the part
   with pins" (J1, J2 and J3 on the overview, power-diagram and B2B
-  connectors pages) and "pdf2kicad: keep a multi-unit part's designator
-  from a pinless box" (U1); beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
+  connectors pages), "pdf2kicad: keep a multi-unit part's designator
+  from a pinless box" (U1) and "pdf_dump: keep the pins of not-fitted
+  Altium parts with a rectangle body" (J3, J4, U4 and U6); beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
   -0v8, -gvs, -12r, -1ul, -7tl, -9i6 and -xhf; the drawing counts quoted
   in `README.md`.
 
@@ -62,8 +63,9 @@ Everything not attributed below is invented:
   SHA-256
   `b76dcd0e98ae74ea2521591a9aea58de918a8e841c53ca7b75ceb90da8950dfb` as
   downloaded on 2026-11-29.
-- Used in: the commit "pdf2kicad: keep a multi-unit part's designator from
-  a pinless box" (U1); beads Pdf2KiCad-90z and -01x (the not-fitted
+- Used in: the commits "pdf2kicad: keep a multi-unit part's designator
+  from a pinless box" (U1) and "pdf_dump: keep the pins of not-fitted
+  Altium parts with a rectangle body" (J3 and U8); beads Pdf2KiCad-90z and -01x (the not-fitted
   R23/R24 on page 9), -9i6 (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
   -1ul and -7tl.
 

@@ -5154,6 +5154,233 @@ class AltiumPinNumberTests(unittest.TestCase):
         )
 
 
+class AltiumNotFittedPartTests(unittest.TestCase):
+    GRAY = "#bfbfbf"
+
+    @classmethod
+    def _header(cls, reference="J9", left=("2", "4", "6"),
+                right=("1", "3", "5"), x0=60.0, y0=40.0):
+        # A not-fitted two-row header as Altium prints it: a gray-filled
+        # body, its hairline outline a gray rectangle, and gray stubs,
+        # numbers, designator and value.  The even numbers are printed on
+        # the left, so numbers given out by position would be wrong.
+        rows = [y0 + 2.5 * (index + 1) for index in range(len(left))]
+        x1, y1 = x0 + 5.0, y0 + 2.5 * (len(left) + 1)
+        corners = [(x0, y0), (x0, y1), (x1, y1), (x1, y0), (x0, y0)]
+        lines = [
+            altium_line(None, *start, *end, width=0.0, fill=cls.GRAY)
+            for start, end in zip(corners, corners[1:])
+        ]
+        texts = [
+            altium_text(reference, x0, y0 - 2.5, x0 + 2.0, y0, cls.GRAY),
+            altium_text("HDR-2x3", x0, y1, x0 + 7.0, y1 + 2.5, cls.GRAY),
+        ]
+        for row, left_number, right_number in zip(rows, left, right):
+            lines += [
+                altium_line(cls.GRAY, x0, row, x0 - 5.0, row),
+                altium_line(cls.GRAY, x1, row, x1 + 5.0, row),
+            ]
+            texts += [
+                altium_text(left_number, x0 - 3.2, row - 2.5, x0 - 2.0, row,
+                            cls.GRAY, font="Arial"),
+                altium_text(right_number, x1 + 2.0, row - 2.5, x1 + 3.2, row,
+                            cls.GRAY, font="Arial"),
+            ]
+        rectangles = [{"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                       "color": cls.GRAY, "fill": None, "width": 0.042}]
+        return altium_page(lines=lines, rectangles=rectangles, texts=texts)
+
+    @classmethod
+    def _gray_colors(cls, strokes, rectangles=()):
+        # The normalized color of each gray stroke.
+        lines = [altium_line(cls.GRAY, *stroke) for stroke in strokes]
+        page = altium_page(lines=lines, rectangles=[
+            {"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+             "color": cls.GRAY, "fill": None, "width": 0.042}
+            for x0, y0, x1, y1 in rectangles
+        ])
+        pdf_dump.normalize_altium_page(page)
+        return [line["color"] for line in lines]
+
+    def test_not_fitted_header_keeps_its_pins(self):
+        # Pdf2KiCad-12r: the gray body rectangle was recolored before the
+        # free ends were counted, so every stub hung free at both ends and
+        # the header came out without pins.
+        page = self._header()
+        page["lines"] += [
+            altium_line("#000080", 30.0, 42.5, 55.0, 42.5),
+            altium_line("#000080", 70.0, 47.5, 90.0, 47.5),
+        ]
+        semantic = decode_altium_page(page)
+        (header,) = semantic["components"]
+        self.assertEqual(header["reference"], "J9")
+        self.assertEqual(header["value"], "HDR-2x3")
+        self.assertTrue(header["dnp"])
+        hots = [(pin["hot"]["x"], pin["hot"]["y"]) for pin in header["pins"]]
+        self.assertEqual(
+            sorted(hots),
+            [(x, row) for x in (55.0, 70.0) for row in (42.5, 45.0, 47.5)],
+        )
+        # Both wires end on a pin, and the stubs leave no stray graphics.
+        wire_ends = {
+            (wire[end]["x"], wire[end]["y"])
+            for wire in semantic["wires"] for end in ("start", "end")
+        }
+        self.assertEqual(
+            wire_ends & set(hots), {(55.0, 42.5), (70.0, 47.5)}
+        )
+        self.assertLessEqual(set(range(4, 10)), header["line_indexes"])
+
+    def test_not_fitted_header_keeps_its_printed_numbers(self):
+        # Pdf2KiCad-12r: the numbers are printed gray too, and only black
+        # ones were looked at.
+        page = self._header()
+        semantic = decode_altium_page(page)
+        (header,) = semantic["components"]
+        by_side = {}
+        for pin in sorted(header["pins"], key=lambda pin: pin["hot"]["y"]):
+            by_side.setdefault(pin["side"], []).append(pin.get("number"))
+        self.assertEqual(by_side, {"left": ["2", "4", "6"],
+                                   "right": ["1", "3", "5"]})
+        for text in page["texts"]:
+            self.assertIn(
+                pdf2kicad._text_key(text), semantic["consumed_texts"],
+                text["text"],
+            )
+
+    def test_not_fitted_ball_names_are_pin_numbers(self):
+        # Ball names shaped like designators (C1, D2).
+        semantic = decode_altium_page(self._header(
+            reference="U9", left=("C1", "D2", "E3"), right=("A1", "B2", "C3"),
+        ))
+        (part,) = semantic["components"]
+        self.assertEqual(part["reference"], "U9")
+        self.assertEqual(
+            {(pin["side"], pin["number"]) for pin in part["pins"]},
+            {("left", "C1"), ("left", "D2"), ("left", "E3"),
+             ("right", "A1"), ("right", "B2"), ("right", "C3")},
+        )
+
+    def test_fitted_pin_leaves_a_gray_number_alone(self):
+        # A gray number above a black pin belongs to another part.
+        lines, rectangles, texts = altium_header("J4", "HDR-1x3", pins=3)
+        for text in texts[:3]:
+            text["color"] = self.GRAY
+        semantic = decode_altium_page(altium_page(
+            lines=lines, rectangles=rectangles, texts=texts
+        ))
+        (header,) = semantic["components"]
+        self.assertEqual(len(header["pins"]), 3)
+        self.assertFalse(
+            any(pin.get("number_text") for pin in header["pins"])
+        )
+
+    def test_gray_parameters_are_not_pin_numbers(self):
+        # Gray designators and values are told from gray pin numbers by
+        # their font alone.
+        page = altium_page(texts=[
+            altium_text("7", 60.0, 20.0, 62.0, 22.28, self.GRAY,
+                        font="Arial"),
+            altium_text("R12", 70.0, 20.0, 73.5, 22.28, self.GRAY),
+            altium_text("220", 80.0, 20.0, 83.5, 22.28, self.GRAY),
+            altium_text("4K7", 90.0, 20.0, 93.5, 22.28, self.GRAY,
+                        font="Consolas"),
+            # Over the title block, where normalization leaves texts alone.
+            altium_text("330", 250.0, 190.0, 253.5, 192.28, self.GRAY),
+        ])
+        pdf_dump.normalize_altium_page(page)
+        self.assertEqual(
+            [text["text"] for text in pdf_dump._pin_number_candidates(
+                page["texts"], "altium")],
+            ["7"],
+        )
+        # Gray means not fitted on Altium sheets only.
+        self.assertEqual(
+            pdf_dump._pin_number_candidates(page["texts"][:1], None), []
+        )
+
+    def test_gray_stub_on_each_edge_of_the_rectangle_is_a_pin(self):
+        colors = self._gray_colors(
+            [(60.0, 45.0, 57.5, 45.0), (67.5, 45.0, 65.0, 45.0),
+             (62.5, 40.0, 62.5, 37.5), (62.5, 52.5, 62.5, 50.0)],
+            [(60.0, 40.0, 65.0, 50.0)],
+        )
+        self.assertEqual(colors, [pdf_dump.PIN_COLOR] * 4)
+
+    def test_other_strokes_of_a_gray_rectangle_body_are_not_pins(self):
+        # Only a stroke that leaves the rectangle square is a pin stub.
+        # Other rectangles stand against its right edge and 5 mm below it.
+        rectangles = [(60.0, 40.0, 65.0, 50.0), (65.0, 40.0, 70.0, 41.5),
+                      (60.0, 55.0, 65.0, 60.0)]
+        stub = (60.0, 42.5, 55.0, 42.5)
+        for name, strokes in (
+            ("into the body", [(60.0, 45.0, 62.5, 45.0)]),
+            ("into the body, vertical", [(62.5, 50.0, 62.5, 47.0)]),
+            ("across the body", [(60.0, 45.0, 65.0, 45.0)]),
+            ("along the edge", [(65.0, 42.0, 65.0, 46.0)]),
+            ("along the edge and past it", [(65.0, 47.0, 65.0, 53.0)]),
+            ("tab", [(65.0, 43.0, 67.5, 43.0), (67.5, 43.0, 67.5, 47.0),
+                     (67.5, 47.0, 65.0, 47.0)]),
+            ("window", [(65.0, 44.0, 62.5, 44.0), (62.5, 44.0, 62.5, 47.0),
+                        (62.5, 47.0, 65.0, 47.0)]),
+            ("into the body beside", [(65.0, 40.75, 67.5, 40.75)]),
+            ("between two bodies", [(62.5, 50.0, 62.5, 55.0)]),
+        ):
+            with self.subTest(name):
+                colors = self._gray_colors([stub, *strokes], rectangles)
+                self.assertEqual(colors[0], pdf_dump.PIN_COLOR)
+                self.assertEqual(
+                    colors[1:], [pdf_dump.BODY_COLOR] * len(strokes)
+                )
+
+    def test_wiper_of_a_gray_potentiometer_is_not_a_pin(self):
+        # The shaft of the arrow on the body is held by the arrow's head at
+        # one end and by the wiper's pin at the other.
+        colors = self._gray_colors(
+            [(65.0, 45.0, 67.5, 45.0), (65.0, 45.0, 65.75, 44.5),
+             (65.0, 45.0, 65.75, 45.5), (67.5, 45.0, 70.0, 45.0)],
+            [(63.5, 42.5, 65.0, 47.5)],
+        )
+        self.assertEqual(
+            colors, [pdf_dump.BODY_COLOR] * 3 + [pdf_dump.PIN_COLOR]
+        )
+
+    def test_gray_body_drawn_as_strokes_keeps_its_edges(self):
+        # No rectangle: four strokes, short enough to be pins, with a stub
+        # on each side.
+        colors = self._gray_colors([
+            (60.0, 40.0, 65.0, 40.0), (65.0, 40.0, 65.0, 47.5),
+            (65.0, 47.5, 60.0, 47.5), (60.0, 47.5, 60.0, 40.0),
+            (60.0, 42.5, 57.5, 42.5), (65.0, 45.0, 67.5, 45.0),
+        ])
+        self.assertEqual(
+            colors, [pdf_dump.BODY_COLOR] * 4 + [pdf_dump.PIN_COLOR] * 2
+        )
+
+    def test_stub_meeting_another_gray_pin_stays_a_pin(self):
+        # A not-fitted resistor's pin meets the header's with no wire
+        # between them, in line with it or square to it.
+        for name, resistor in (
+            ("in line", [(70.0, 45.0, 72.5, 45.0),
+                         (72.5, 44.25, 77.5, 44.25),
+                         (77.5, 44.25, 77.5, 45.75),
+                         (77.5, 45.75, 72.5, 45.75),
+                         (72.5, 45.75, 72.5, 44.25)]),
+            ("square", [(70.0, 45.0, 70.0, 47.5),
+                        (69.25, 47.5, 70.75, 47.5),
+                        (70.75, 47.5, 70.75, 52.5),
+                        (70.75, 52.5, 69.25, 52.5),
+                        (69.25, 52.5, 69.25, 47.5)]),
+        ):
+            with self.subTest(name):
+                colors = self._gray_colors(
+                    [(65.0, 45.0, 70.0, 45.0), *resistor],
+                    [(60.0, 40.0, 65.0, 50.0)],
+                )
+                self.assertEqual(colors[0], pdf_dump.PIN_COLOR)
+                self.assertEqual(colors[2:], [pdf_dump.BODY_COLOR] * 4)
+
+
 class AltiumTestPointTests(unittest.TestCase):
     @staticmethod
     def _page(count):

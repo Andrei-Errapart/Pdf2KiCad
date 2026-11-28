@@ -532,6 +532,17 @@ def _pin_orientation(pin: dict) -> str:
     return "up" if dy < 0 else "down"
 
 
+def _is_gray_pin_text(text: dict) -> bool:
+    """Whether an Altium text may be a pin number of a not-fitted part.
+
+    Such a part prints its designator and parameters in the same gray, so
+    only a text in a font they are never printed in is told from them.
+    """
+    return text.get("color") in ALTIUM_DNP_DRAW_COLORS and not text.get(
+        "font", ""
+    ).startswith(("Times", "Consolas"))
+
+
 def _pin_number_candidates(
     texts: list[dict], flavor: str | None = None
 ) -> list[dict]:
@@ -541,7 +552,10 @@ def _pin_number_candidates(
         if (
             not value
             or len(value) > PIN_NUMBER_MAX_LEN
-            or text.get("color") != PIN_NUMBER_COLOR
+            or (
+                text.get("color") != PIN_NUMBER_COLOR
+                and not (flavor == "altium" and _is_gray_pin_text(text))
+            )
             or not any(ch.isdigit() for ch in value)
         ):
             continue
@@ -560,6 +574,9 @@ def _text_distance_to_point(text: dict, x: float, y: float) -> float:
 
 
 def _pin_number_score(pin: dict, text: dict) -> float | None:
+    if text.get("color") in ALTIUM_DNP_DRAW_COLORS and not pin.get("gray"):
+        # A gray number belongs to a not-fitted part, whose pins are gray.
+        return None
     scores = [
         score
         for score in (
@@ -807,6 +824,8 @@ def _pins_for_body(
             ),
             "line_index": line_index,
         }
+        if line.get("source_color") in ALTIUM_DNP_DRAW_COLORS:
+            pin["gray"] = True
         if inverted:
             pin["graphic_style"] = "inverted"
             pin["curve_indexes"] = bubble["curve_indexes"]
@@ -1954,15 +1973,11 @@ def _point_segment_distance(point, start, end) -> float:
 
 
 def _gray_line_free_ends(
-    lines: list[dict], rectangles: list[dict], curves: list[dict]
+    lines: list[dict], curves: list[dict]
 ) -> dict[int, int]:
-    """How many endpoints of each gray stroke touch no other gray drawing.
+    """How many endpoints of each gray stroke touch no other gray stroke.
 
-    Altium prints a not-fitted part entirely in gray, so its pin stubs and
-    its body edges cannot be told apart by colour or width.  A pin stub
-    hangs off the body: one end touches the outline, the other is free.  A
-    body edge meets the rest of the outline at both ends.  Rectangles and
-    curves of the same part count as outline too.
+    Curves of the same part count as strokes too.
     """
     gray = [
         (index, line)
@@ -1979,14 +1994,6 @@ def _gray_line_free_ends(
     for index, line in gray:
         start, end = _line_points(line)
         segments.append((index, start, end))
-    for rectangle in rectangles:
-        if rectangle.get("color") not in ALTIUM_DNP_DRAW_COLORS:
-            continue
-        x0, y0 = rectangle["x0"], rectangle["y0"]
-        x1, y1 = rectangle["x1"], rectangle["y1"]
-        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
-        for start, end in zip(corners, corners[1:]):
-            segments.append((None, start, end))
     for curve in curves:
         if curve.get("color") not in ALTIUM_DNP_DRAW_COLORS:
             continue
@@ -2007,6 +2014,64 @@ def _gray_line_free_ends(
                 free += 1
         result[index] = free
     return result
+
+
+def _gray_pin_stubs(
+    lines: list[dict], rectangles: list[dict], curves: list[dict]
+) -> set[int]:
+    """The gray strokes that hang off a gray body as pin stubs do.
+
+    Altium prints a not-fitted part entirely in gray, so its pin stubs and
+    its body edges cannot be told apart by colour or width.  A pin stub
+    hangs off the body: one end touches the outline, the other is free.  A
+    body edge meets the rest of the outline at both ends.
+
+    A body can also be a gray rectangle.  A stub then stands on an edge and
+    runs square away from it; a stroke that touches the rectangle otherwise,
+    running into it, across it or along its edge, is part of the body.  So
+    are two strokes that run away from it to the ends of a third, the sides
+    of a tab.
+    """
+    outlines = [
+        rectangle
+        for rectangle in rectangles
+        if rectangle.get("color") in ALTIUM_DNP_DRAW_COLORS
+    ]
+    stubs = set()
+    tips = {}
+    free_ends = _gray_line_free_ends(lines, curves)
+    for index, free in free_ends.items():
+        start, end = _line_points(lines[index])
+        on_start, on_end = (
+            [
+                outline for outline in outlines
+                if _dist_point_to_rect_edge(*point, outline) <= GEOM_TOL
+            ]
+            for point in (start, end)
+        )
+        if not on_start and not on_end:
+            if free == 1:
+                stubs.add(index)
+        elif free and not (on_start and on_end):
+            tip = end if on_start else start
+            length = _line_length(lines[index])
+            if all(
+                _point_to_bbox_distance(tip, outline) >= length - GEOM_TOL
+                for outline in on_start or on_end
+            ):
+                stubs.add(index)
+                tips[index] = tip
+    for index in free_ends.keys() - tips.keys():
+        sides = [
+            {
+                stub for stub, tip in tips.items()
+                if math.dist(point, tip) <= GEOM_TOL
+            }
+            for point in _line_points(lines[index])
+        ]
+        if all(sides):
+            stubs.difference_update(*sides)
+    return stubs
 
 
 def normalize_altium_page(page_data: dict) -> None:
@@ -2060,6 +2125,9 @@ def normalize_altium_page(page_data: dict) -> None:
             if not line.get("width"):
                 line["width"] = 0.254
 
+    # Before a not-fitted part's body rectangle loses its gray.
+    gray_pin_stubs = _gray_pin_stubs(lines, rectangles, curves)
+
     for rectangle in rectangles:
         if rectangle.get("fill") == ALTIUM_BODY_FILL:
             _remember_color(rectangle)
@@ -2074,8 +2142,6 @@ def normalize_altium_page(page_data: dict) -> None:
         ):
             _remember_color(rectangle)
             rectangle["color"] = BODY_COLOR
-
-    gray_free_ends = _gray_line_free_ends(lines, rectangles, curves)
 
     for index, line in enumerate(lines):
         color = line.get("color")
@@ -2107,15 +2173,14 @@ def normalize_altium_page(page_data: dict) -> None:
             and 0.15 <= width <= 0.4
         ):
             # A not-fitted part is drawn entirely in gray, so pin stubs and
-            # body edges share colour and width.  A pin stub touches the
-            # body at one end only; a body edge is held at both ends.
+            # body edges share colour and width.
             _remember_color(line)
             line["color"] = (
                 PIN_COLOR
                 if (
                     axis_aligned
                     and 1.0 <= length <= 8.2
-                    and gray_free_ends.get(index) == 1
+                    and index in gray_pin_stubs
                 )
                 else BODY_COLOR
             )
