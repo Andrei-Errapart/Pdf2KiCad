@@ -5461,6 +5461,105 @@ class AltiumTestPointTests(unittest.TestCase):
         self.assertEqual(component["curve_indexes"], set(range(8)))
 
 
+class AltiumClosedOutlineTests(unittest.TestCase):
+    """Bodies drawn as one closed four-sided path, a quad to PyMuPDF."""
+
+    @staticmethod
+    def _decode(draw):
+        # Draws a page in memory and reads it as an Altium sheet.
+        mm = 72 / 25.4
+        page = fitz.open().new_page(width=297 * mm, height=210 * mm)
+
+        def stroke(points, color, width=0.254):
+            shape = page.new_shape()
+            shape.draw_polyline([(x * mm, y * mm) for x, y in points])
+            shape.finish(color=color, width=width * mm, closePath=False)
+            shape.commit()
+
+        def text(value, x, y):
+            page.insert_text((x * mm, y * mm), value, fontname="tiro",
+                             fontsize=2.28 * mm, color=(0, 0, 0.502))
+
+        draw(stroke, text)
+        dumped = pdf_dump.dump_page(page, raw=False, decode=True,
+                                    flavor="altium")
+        return dumped, pdf2kicad.decode_page(dumped)
+
+    @staticmethod
+    def _box(x0, y0, x1, y1):
+        return [(x0, y0), (x0, y1), (x1, y1), (x1, y0), (x0, y0)]
+
+    def test_resistor_with_a_closed_body_has_its_pins(self):
+        # Pdf2KiCad-2gk: the body was never extracted, so nothing joined
+        # the two pin strokes and the resistor came out without pins.
+        def draw(stroke, text):
+            stroke([(60.0, 40.0), (60.0, 37.5)], (0, 0, 0))
+            stroke([(60.0, 42.5), (60.0, 45.0)], (0, 0, 0))
+            stroke(self._box(59.5, 40.0, 60.5, 42.5), (0, 0, 1))
+            stroke([(60.0, 30.0), (60.0, 37.5)], (0, 0, 0.502))
+            text("R27", 61.2, 41.0)
+            text("6K2", 61.2, 43.6)
+
+        _page, semantic = self._decode(draw)
+        (resistor,) = semantic["components"]
+        self.assertEqual(
+            (resistor["reference"], resistor["value"]), ("R27", "6K2")
+        )
+        self.assertEqual(
+            sorted((pin["hot"]["x"], pin["hot"]["y"])
+                   for pin in resistor["pins"]),
+            [(60.0, 37.5), (60.0, 45.0)],
+        )
+        # All strokes but the wire belong to the symbol.
+        self.assertEqual(len(resistor["line_indexes"]), 6)
+
+    def test_slanted_closed_outline_keeps_its_four_edges(self):
+        corners = [(50.0, 60.0), (53.0, 70.0), (63.0, 72.0), (60.0, 60.0),
+                   (50.0, 60.0)]
+        page, _semantic = self._decode(
+            lambda stroke, text: stroke(corners, (0, 0, 1))
+        )
+        self.assertEqual(
+            {frozenset(((l["x1"], l["y1"]), (l["x2"], l["y2"])))
+             for l in page["lines"]},
+            {frozenset(edge) for edge in zip(corners, corners[1:])},
+        )
+        self.assertEqual(
+            {(l["source_color"], l["width"]) for l in page["lines"]},
+            {("#0000ff", 0.254)},
+        )
+
+    def test_navy_box_is_not_wiring(self):
+        # A frame drawn in the wire colour around a block of the sheet.
+        page, semantic = self._decode(
+            lambda stroke, text: stroke(self._box(50.0, 60.0, 90.0, 80.0),
+                                        (0, 0, 0.502))
+        )
+        self.assertEqual(semantic["wires"], [])
+        self.assertEqual([l["color"] for l in page["lines"]],
+                         ["#000080"] * 4)
+
+    def test_black_box_edges_are_not_pins(self):
+        # A small black outline whose edges are as long and as wide as pin
+        # stubs; its left edge touches the body of the part beside it.
+        def draw(stroke, text):
+            stroke([(60.0, 40.0), (60.0, 37.5)], (0, 0, 0))
+            stroke([(60.0, 42.5), (60.0, 45.0)], (0, 0, 0))
+            stroke(self._box(59.5, 40.0, 60.5, 42.5), (0, 0, 1))
+            stroke(self._box(61.0, 40.5, 63.5, 42.0), (0, 0, 0))
+            text("R27", 61.2, 39.0)
+
+        page, semantic = self._decode(draw)
+        self.assertEqual(
+            sum(l["color"] == pdf_dump.PIN_COLOR for l in page["lines"]), 2
+        )
+        self.assertEqual(
+            [(c["reference"], len(c["pins"]))
+             for c in semantic["components"]],
+            [("R27", 2)],
+        )
+
+
 class AltiumDesignatorPairingTests(unittest.TestCase):
     @staticmethod
     def _logo_box(x0, y0, x1, y1):

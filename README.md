@@ -55,7 +55,7 @@ Altium PDFs (llPDFLib producer) use a different drawing language, detected
 automatically from the PDF metadata or forced with `--flavor altium`.
 Normalization maps the Altium conventions onto the OrCAD decode pipeline:
 navy wires, black axis-aligned pin strokes, pale-yellow body fills, blue
-symbol art, navy or blue-gray junction dots, red no-ERC crosses, and maroon
+symbol art (also where a body is one closed four-line path), navy or blue-gray junction dots, red no-ERC crosses, and maroon
 net labels and power-port glyphs (bar, circle, and earth styles). Colors a
 PDF/A re-encoder has moved a few steps off this palette (for example
 `#000080` to `#000081`) are snapped back onto it. Fully transparent marker

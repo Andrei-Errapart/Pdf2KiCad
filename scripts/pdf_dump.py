@@ -2151,6 +2151,12 @@ def normalize_altium_page(page_data: dict) -> None:
             abs(line["y2"] - line["y1"]) <= 0.08
             or abs(line["x2"] - line["x1"]) <= 0.08
         )
+        if (
+            # A closed outline is a drawn box, neither wiring nor pins.
+            line.get("closed")
+            and color in (ALTIUM_WIRE_COLOR, PIN_NUMBER_COLOR)
+        ):
+            continue
         if color == ALTIUM_WIRE_COLOR and _is_solid(line) and width >= 0.1:
             _remember_color(line)
             line["color"] = WIRE_COLOR
@@ -2407,11 +2413,17 @@ def decode_page(page_data: dict) -> dict:
     }
 
 
-def extract_drawings(page, raw: bool, drawings=None):
+def extract_drawings(
+    page, raw: bool, drawings=None, flavor: str | None = None
+):
     """Extract all drawing primitives from a page.
 
     ``drawings`` is the page's ``get_drawings()`` result when the caller
     already has it.
+
+    PyMuPDF reports a path of four lines that returns to its start as one
+    quad.  Altium draws symbol bodies that way, so on its pages the four
+    edges become lines marked "closed"; on others quads are ignored.
 
     Returns (lines, curves, rectangles) where:
       lines: [{"x1", "y1", "x2", "y2", "color", "width"}, ...]
@@ -2479,6 +2491,25 @@ def extract_drawings(page, raw: bool, drawings=None):
                     "width": round(width * PT_TO_MM, 3) if not raw else round(width, 3),
                 })
 
+            elif kind == 'qu' and flavor == "altium":
+                quad = item[1]
+                corners = [
+                    _pt_xy(p)
+                    for p in (quad.ul, quad.ur, quad.lr, quad.ll, quad.ul)
+                ]
+                for (x1, y1), (x2, y2) in zip(corners, corners[1:]):
+                    if abs(x1 - x2) < 0.01 and abs(y1 - y2) < 0.01:
+                        continue
+                    lines.append({
+                        "x1": conv(x1), "y1": conv(y1),
+                        "x2": conv(x2), "y2": conv(y2),
+                        "color": color,
+                        **({"fill": fill} if fill else {}),
+                        **({"dashed": True} if dashed else {}),
+                        "closed": True,
+                        "width": round(width * PT_TO_MM, 3) if not raw else round(width, 3),
+                    })
+
     return lines, curves, rectangles
 
 
@@ -2531,7 +2562,7 @@ def dump_page(
     drawings=None,
 ) -> dict:
     """Extract all vector elements from a single page."""
-    lines, curves, rectangles = extract_drawings(page, raw, drawings)
+    lines, curves, rectangles = extract_drawings(page, raw, drawings, flavor)
     texts = extract_texts(page, raw)
 
     pw, ph = page.rect.width, page.rect.height

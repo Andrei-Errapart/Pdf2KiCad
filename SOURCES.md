@@ -64,8 +64,9 @@ Everything not attributed below is invented:
   `b76dcd0e98ae74ea2521591a9aea58de918a8e841c53ca7b75ceb90da8950dfb` as
   downloaded on 2026-11-29.
 - Used in: the commits "pdf2kicad: keep a multi-unit part's designator
-  from a pinless box" (U1) and "pdf_dump: keep the pins of not-fitted
-  Altium parts with a rectangle body" (J3 and U8); beads Pdf2KiCad-90z and -01x (the not-fitted
+  from a pinless box" (U1), "pdf_dump: keep the pins of not-fitted
+  Altium parts with a rectangle body" (J3 and U8) and "pdf_dump: read
+  Altium bodies drawn as one closed path" (the power page); beads Pdf2KiCad-90z and -01x (the not-fitted
   R23/R24 on page 9), -9i6 (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
   -1ul and -7tl.
 
@@ -106,8 +107,9 @@ Everything not attributed below is invented:
 - Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to
   PDF/A", "pdf_dump: read pin numbers printed inside the body on the
   pin's row" (header JP1), "pdf2kicad: take rotated Altium header
-  values, never pin names" (B12, JP3 and pin labels read as designators)
-  and "pdf2kicad: keep Altium pin names inside a body from becoming
-  designators" (the display module JP3, its pin labels, D2 and R4);
+  values, never pin names" (B12, JP3 and pin labels read as designators),
+  "pdf2kicad: keep Altium pin names inside a body from becoming
+  designators" (the display module JP3, its pin labels, D2 and R4) and
+  "pdf_dump: read Altium bodies drawn as one closed path" (11 resistors);
   beads Pdf2KiCad-8k5, -2gk, -9i6, -ehx and -xyc; the drawing counts
   quoted in `README.md`.
