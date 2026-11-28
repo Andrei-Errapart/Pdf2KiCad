@@ -869,6 +869,66 @@ def _geometry_clusters(
             )
         )
 
+    # An inverted output can leave a sloped edge through an inversion bubble
+    # (Altium's "dot" outer-edge symbol): the extension then starts on a
+    # small body-colored circle that touches the edge, not on the edge.
+    bubble_curves = [
+        curve
+        for index, curve in enumerate(page.get("curves", []))
+        if (
+            index not in (excluded_curve_indexes or ())
+            and curve.get("color") == BODY_COLOR
+            and len(curve.get("points") or []) >= 2
+        )
+    ]
+    bubble_parent = list(range(len(bubble_curves)))
+
+    def bubble_find(index):
+        while bubble_parent[index] != index:
+            bubble_parent[index] = bubble_parent[bubble_parent[index]]
+            index = bubble_parent[index]
+        return index
+
+    bubble_endpoints: dict[tuple[int, int], list[int]] = {}
+    for curve_index, curve in enumerate(bubble_curves):
+        for x, y in (curve["points"][0], curve["points"][-1]):
+            key = (round(x / tolerance), round(y / tolerance))
+            for other in bubble_endpoints.get(key, []):
+                first, second = bubble_find(curve_index), bubble_find(other)
+                if first != second:
+                    bubble_parent[second] = first
+            bubble_endpoints.setdefault(key, []).append(curve_index)
+    bubble_groups: dict[int, list[dict]] = {}
+    for curve_index, curve in enumerate(bubble_curves):
+        bubble_groups.setdefault(bubble_find(curve_index), []).append(curve)
+    bubbles = []
+    for group in bubble_groups.values():
+        bubble_bbox = _bbox_union(*(_curve_bbox(curve) for curve in group))
+        bubble_width = bubble_bbox["x1"] - bubble_bbox["x0"]
+        bubble_height = bubble_bbox["y1"] - bubble_bbox["y0"]
+        if (
+            len(group) >= 2
+            and 0.25 <= bubble_width <= 1.5
+            and 0.25 <= bubble_height <= 1.5
+            and max(bubble_width, bubble_height)
+            <= min(bubble_width, bubble_height) * 1.6
+        ):
+            bubbles.append((
+                (
+                    (bubble_bbox["x0"] + bubble_bbox["x1"]) / 2,
+                    (bubble_bbox["y0"] + bubble_bbox["y1"]) / 2,
+                ),
+                (bubble_width + bubble_height) / 4,
+            ))
+
+    def bubble_on_edge(contact, body_first, body_second) -> bool:
+        return any(
+            abs(_distance(contact, center) - radius) <= GEOM_TOL
+            and _point_to_segment(center, body_first, body_second)[0]
+            <= radius + GEOM_TOL
+            for center, radius in bubbles
+        )
+
     def is_pin_extension(extension: dict, body: dict) -> bool:
         body_first, body_second = _point(body, 1), _point(body, 2)
         if (
@@ -880,6 +940,12 @@ def _geometry_clusters(
             (_point(extension, 1), _point(extension, 2)),
             (_point(extension, 2), _point(extension, 1)),
         ):
+            if touches_pin_endpoint(outer) and bubble_on_edge(
+                contact,
+                body_first,
+                body_second,
+            ):
+                return True
             if (
                 not touches_pin_endpoint(outer)
                 or min(

@@ -4696,11 +4696,12 @@ class AltiumDesignatorPairingTests(unittest.TestCase):
 
 class AltiumInversionBubbleTests(unittest.TestCase):
     @staticmethod
-    def _amplifier(bubble):
+    def _page(bubble, clearance=0.0):
         # A triangle with two inputs and two outputs.  Each output leaves
         # the triangle through a short body-art line from its slanted edge;
         # with a bubble, the upper output's line starts at an inversion
-        # circle instead.
+        # circle instead.  A clearance moves that circle, and the start of
+        # the line on it, to the right, off the edge.
         art = "#0000ff"
         left, top, width, height = 50.0, 60.0, 17.78, 20.32
         apex = (left + width, top + height / 2)
@@ -4715,12 +4716,12 @@ class AltiumInversionBubbleTests(unittest.TestCase):
             altium_line("#000000", left, lower, left - 5.08, lower),
             altium_line(art, edge, lower, inner, lower),
             altium_line("#000000", inner, lower, inner + 5.08, lower),
-            altium_line(art, edge + 1.82 if bubble else edge, upper, inner,
-                        upper),
+            altium_line(art, edge + 1.82 + clearance if bubble else edge,
+                        upper, inner, upper),
             altium_line("#000000", inner, upper, inner + 5.08, upper),
         ]
-        curves = (circle_curves(edge + 1.31, upper, 0.51, art, "#fff0ff",
-                                0.254)
+        curves = (circle_curves(edge + 1.31 + clearance, upper, 0.51, art,
+                                "#fff0ff", 0.254)
                   if bubble else [])
         texts = [altium_text("U3A", left - 0.25, top - 2.5, left + 4.2,
                              top - 0.2, "#000080")]
@@ -4730,21 +4731,52 @@ class AltiumInversionBubbleTests(unittest.TestCase):
                              ("4", inner + 2.0, lower - 2.25)):
             texts.append(altium_text(number, x, y, x + 1.3, y + 2.3,
                                      "#000000", font="Arial"))
-        semantic = decode_altium_page(altium_page(
-            lines=lines, curves=curves, texts=texts
-        ))
+        return altium_page(lines=lines, curves=curves, texts=texts)
+
+    @classmethod
+    def _decode(cls, bubble):
+        return decode_altium_page(cls._page(bubble))
+
+    @classmethod
+    def _amplifier(cls, bubble):
         return [sorted(pin.get("number") for pin in c["pins"])
-                for c in semantic["components"]]
+                for c in cls._decode(bubble)["components"]]
 
     def test_output_pin_without_a_bubble_is_kept(self):
         self.assertEqual(self._amplifier(bubble=False),
                          [["1", "2", "3", "4"]])
 
-    # Pdf2KiCad-3xx: the inverted output, pin 3, is dropped.
-    @unittest.expectedFailure
     def test_output_pin_behind_an_inversion_bubble_is_kept(self):
         self.assertEqual(self._amplifier(bubble=True),
                          [["1", "2", "3", "4"]])
+
+    def test_inverted_output_ends_where_the_plain_one_does(self):
+        def ends(bubble):
+            (amplifier,) = self._decode(bubble)["components"]
+            return {pin["number"]: (pin["hot"]["x"], pin["hot"]["y"])
+                    for pin in amplifier["pins"]}
+
+        self.assertEqual(ends(bubble=True), ends(bubble=False))
+
+    def test_bubble_and_inverted_output_strokes_are_consumed(self):
+        # The four quarter curves of the bubble, the art line and the pin
+        # stroke all belong to the symbol; none is left as graphics.
+        semantic = self._decode(bubble=True)
+        (amplifier,) = semantic["components"]
+        self.assertEqual(amplifier["curve_indexes"], {0, 1, 2, 3})
+        self.assertEqual(semantic["semantic_curves"], {0, 1, 2, 3})
+        self.assertEqual(semantic["semantic_lines"], set(range(9)))
+
+    def test_circle_clear_of_the_edge_does_not_join_the_body(self):
+        # A circle that does not touch the slanted edge is no bubble on it:
+        # the art line starting on it, and its pin, stay a cluster apart.
+        page = self._page(bubble=True, clearance=1.0)
+        pdf_dump.normalize_altium_page(page)
+        clusters = pdf2kicad._geometry_clusters(page, set())
+        self.assertEqual(
+            sorted(len(cluster["pin_lines"]) for cluster in clusters),
+            [1, 3],
+        )
 
 
 # A PDF/A re-encoder (3-Heights, TE0725LP schematic) moves every channel of
