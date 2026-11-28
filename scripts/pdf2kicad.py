@@ -341,7 +341,16 @@ def _looks_like_passive_value(value: str) -> bool:
     if not re.match(r"^(?:\d+(?:\.\d*)?|\.\d+)", value):
         return False
     return bool(
-        "/" in value
+        (
+            "/" in value
+            # Digits, letters other than a unit, and digits again are an
+            # ordering code with a package suffix ("47QX256T-E/MS").
+            and not re.match(
+                r"\d+(?![pnum]?[FH]\d|m?ohm)[A-Z]{2,}\d",
+                value,
+                re.IGNORECASE,
+            )
+        )
         or "%" in value
         or re.search(r"[pnumkKMGR](?:Ω|ohm)?(?:\b|$)", value)
     )
@@ -419,6 +428,34 @@ def _is_passive_parameter(value: str) -> bool:
         token.upper() in pdf_dump.REFERENCE_STOP_WORDS
         or bool(PASSIVE_PARAMETER_RE.match(token))
     )
+
+
+# A number with an optional multiplier and unit, alone or before a rating:
+# 7, 2.2K, 4K7, 150R, 22nF, 3.3uF 50V, but not 12MHz, 16V or a lone unit.
+PASSIVE_VALUE_RE = re.compile(
+    r"^(?:\d+(?:\.\d*)?|\.\d+)\s?[pnuµmkMGR]?\d*(?:F|H|R|Ω|ohm)?"
+    r"(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+
+def _is_consolas_passive_value(text: dict, page: dict) -> bool:
+    """Whether an Altium text is a passive's value printed in Consolas.
+
+    A library may print its passives' parameters in Consolas, in the navy of
+    the Times New Roman ones.  Normalization recolors only the latter, outside
+    the title block, so the rest is told apart here: pin texts are black, and
+    other parts print frequencies, colours and sizes in the same Consolas.
+    """
+    if (
+        text.get("color") != pdf_dump.ALTIUM_TEXT_COLOR
+        or not text.get("font", "").startswith("Consolas")
+        or not PASSIVE_VALUE_RE.match(text.get("text", "").strip())
+    ):
+        return False
+    bbox = _text_bbox(text)
+    center = ((bbox["x0"] + bbox["x1"]) / 2, (bbox["y0"] + bbox["y1"]) / 2)
+    return not _point_in_bbox(center, pdf_dump._altium_titleblock_bbox(page))
 
 
 def _split_merged_reference_values(page: dict) -> None:
@@ -2328,15 +2365,21 @@ def assign_values(
             if key in consumed_texts:
                 continue
             value = text.get("text", "").strip()
+            consolas_value = (
+                page.get("flavor") == "altium"
+                and reference_prefix in ("R", "C", "L", "FB")
+                and _is_consolas_passive_value(text, page)
+            )
             if (
                 not value
-                or text.get("color") != "#000000"
+                or (text.get("color") != "#000000" and not consolas_value)
                 or reference_re.match(value)
             ):
                 continue
             if (
                 page.get("flavor") == "altium"
                 and not text.get("font", "").startswith("Times")
+                and not consolas_value
             ):
                 # Altium parameter texts are Times New Roman; Arial and
                 # Courier hits are sheet annotations and pin texts.
@@ -2374,7 +2417,7 @@ def assign_values(
                 # that was not navy is a pin name, never a value.
                 if text_index not in pin_names:
                     pin_names[text_index] = (
-                        text.get("source_color")
+                        text.get("source_color", text.get("color"))
                         != pdf_dump.ALTIUM_TEXT_COLOR
                         and any(
                             other.get("bbox")
@@ -2489,14 +2532,21 @@ def assign_values(
                     )
             if (
                 component_bbox
-                and reference_prefix in (
-                    "U",
-                    "CN",
-                    "J",
-                    "JSW",
-                    "FB",
-                    "FL",
-                    "SP",
+                and (
+                    reference_prefix in (
+                        "U",
+                        "CN",
+                        "J",
+                        "JSW",
+                        "FB",
+                        "FL",
+                        "SP",
+                    )
+                    # Altium's connector library designates headers P.
+                    or (
+                        page.get("flavor") == "altium"
+                        and reference_prefix == "P"
+                    )
                 )
                 and not (
                     reference_prefix == "U"

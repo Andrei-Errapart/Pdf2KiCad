@@ -4188,6 +4188,239 @@ class AltiumValueTests(unittest.TestCase):
             pdf2kicad._text_key(inside), semantic["consumed_texts"]
         )
 
+    def test_ordering_code_with_a_slash_is_not_a_passive_value(self):
+        # An ordering code may start with digits and carry its package
+        # after a slash; it is no passive value (Pdf2KiCad-gvs).
+        for value in ("47QX256T-E/MS", "93ZK08-I/SN"):
+            self.assertFalse(
+                pdf2kicad._looks_like_passive_value(value), value
+            )
+        for value in ("10K/0603", "4K7/1%", "0.22u/16V/0603/X5R", "1/10W",
+                      "10uF16V/0603", "10UF16V/0603", "47mohm1W/2512"):
+            self.assertTrue(
+                pdf2kicad._looks_like_passive_value(value), value
+            )
+
+    def test_ordering_code_below_the_body_is_the_value(self):
+        # A part's ordering code that starts with digits and holds a slash
+        # was taken for a passive value, which a U part never takes, and
+        # the part came out as "U" (Pdf2KiCad-gvs).
+        page = self._boxed_part(
+            "U7",
+            left=[None, ("1", "SDA"), ("2", "SCL")],
+            right=[None, ("3", "VCC"), ("4", "GND")],
+            y0=55.0,
+            height=12.5,
+        )
+        value = altium_text("47QX256T-E/MS", 100.0, 67.5, 115.0, 70.03,
+                            "#000080")
+        page["texts"].append(value)
+        semantic = decode_altium_page(page)
+        self.assertEqual(
+            [(c["reference"], c["value"]) for c in semantic["components"]],
+            [("U7", "47QX256T-E/MS")],
+        )
+        self.assertIn(pdf2kicad._text_key(value), semantic["consumed_texts"])
+
+    def test_passive_value_below_the_body_is_not_the_value(self):
+        # A neighbouring resistor's value below the body is still no
+        # value of a U part.
+        page = self._boxed_part(
+            "U7",
+            left=[None, ("1", "SDA"), ("2", "SCL")],
+            right=[None, ("3", "VCC"), ("4", "GND")],
+            y0=55.0,
+            height=12.5,
+        )
+        value = altium_text("4K7/0402", 100.0, 67.5, 109.0, 70.03,
+                            "#000080")
+        page["texts"].append(value)
+        semantic = decode_altium_page(page)
+        self.assertEqual(
+            [(c["reference"], c["value"]) for c in semantic["components"]],
+            [("U7", "U")],
+        )
+        self.assertNotIn(
+            pdf2kicad._text_key(value), semantic["consumed_texts"]
+        )
+
+    @unittest.expectedFailure
+    def test_value_far_below_and_left_of_the_body_is_the_value(self):
+        # Pdf2KiCad-gvs, left open: the value was moved 9 mm below the
+        # body and 6 mm left of its left edge.  It is beyond the
+        # below-body window of 2.8 text heights, and aligned with neither
+        # the body's left edge nor its centre.  Labels and other parts'
+        # designators sit as far below bodies, and in line with them, so
+        # no wider window tells the value from those.
+        page = self._boxed_part(
+            "U7",
+            left=[None, ("1", "VIN"), ("2", "EN")],
+            right=[None, ("3", "VOUT"), ("4", "NC")],
+            y0=55.0,
+            height=12.5,
+        )
+        value = altium_text("ZQ8813-33", 94.0, 76.5, 107.5, 79.03,
+                            "#000080")
+        page["texts"].append(value)
+        semantic = decode_altium_page(page)
+        self.assertEqual(
+            [(c["reference"], c["value"]) for c in semantic["components"]],
+            [("U7", "ZQ8813-33")],
+        )
+
+    def test_header_value_below_a_p_designated_body_is_the_value(self):
+        # Altium designates headers P as well as J; the value of a P
+        # header printed below its body was missed, and the header came
+        # out as "P" (Pdf2KiCad-gvs).
+        page = self._boxed_part(
+            "P5",
+            left=[],
+            right=[("1", "A"), ("2", "B"), ("3", "C")],
+            width=5.1,
+            height=10.2,
+        )
+        value = altium_text("Socket 3R", 100.0, 70.4, 110.0, 72.68,
+                            "#000080")
+        page["texts"].append(value)
+        semantic = decode_altium_page(page)
+        self.assertEqual(
+            [(c["reference"], c["value"]) for c in semantic["components"]],
+            [("P5", "Socket 3R")],
+        )
+        self.assertIn(pdf2kicad._text_key(value), semantic["consumed_texts"])
+
+    @staticmethod
+    def _consolas_passive_page(value_text):
+        # A resistor whose library prints its parameters navy in Consolas
+        # under the Times New Roman designator: the package code, then
+        # the value.
+        reference = altium_text("R31", 120.0, 60.0, 124.0, 62.0, "#000080",
+                                size=2.0)
+        package = altium_text("0805", 120.0, 62.4, 124.2, 64.3, "#000080",
+                              font="Consolas", size=1.9)
+        page = altium_page(texts=[reference, package, value_text])
+        pdf_dump.normalize_altium_page(page)
+        component = {
+            "reference": "R31",
+            "reference_text": reference,
+            "bbox": {"x0": 116.0, "y0": 60.0, "x1": 118.0, "y1": 66.0},
+            "pins": [],
+        }
+        return page, component
+
+    def test_passive_value_printed_in_consolas_is_the_value(self):
+        # The navy Consolas value was skipped as a non-Times text, and
+        # the resistor came out as "R" (Pdf2KiCad-gvs).
+        value = altium_text("4K7", 120.0, 64.6, 123.2, 66.5, "#000080",
+                            font="Consolas", size=1.9)
+        page, component = self._consolas_passive_page(value)
+        consumed = set()
+        pdf2kicad.assign_values(page, [component], consumed)
+        self.assertEqual(component["value"], "4K7")
+        self.assertIn(pdf2kicad._text_key(value), consumed)
+
+    def test_only_navy_consolas_joins_the_times_parameters(self):
+        # Pin texts are black, and Arial is the font of annotations.
+        for color, font in (("#000000", "Consolas"), ("#000080", "Arial")):
+            value = altium_text("4K7", 120.0, 64.6, 123.2, 66.5, color,
+                                font=font, size=1.9)
+            page, component = self._consolas_passive_page(value)
+            pdf2kicad.assign_values(page, [component], set())
+            self.assertEqual(component["value"], "R", (color, font))
+
+    def test_unit_split_from_its_consolas_value_is_not_the_value(self):
+        # A value's unit sign may be a text of its own, and stand nearer
+        # to the designator's middle than the number.  The sign alone is
+        # no value, and the capacitor beside must not be left with the
+        # number.
+        def navy(value, x, y, x1, font="Consolas"):
+            return altium_text(value, x, y, x1, y + 2.0, "#000080",
+                               font=font, size=2.0)
+
+        texts = [
+            navy("R31", 80.2, 60.0, 83.8, font="Times New Roman"),
+            navy("0805", 80.0, 64.4, 84.4),
+            navy("7", 80.5, 66.8, 81.6),
+            navy("Ω", 81.6, 66.8, 82.7),
+            navy("C27", 75.6, 66.9, 79.2, font="Times New Roman"),
+            navy("3.3nF", 75.7, 69.3, 81.2),
+        ]
+        page = altium_page(texts=texts)
+        pdf_dump.normalize_altium_page(page)
+        components = [
+            {
+                "reference": text["text"],
+                "reference_text": text,
+                "bbox": pdf2kicad._text_bbox(text),
+                "pins": [],
+            }
+            for text in (texts[0], texts[4])
+        ]
+        pdf2kicad.assign_values(page, components, set())
+        self.assertEqual([c["value"] for c in components], ["7", "3.3nF"])
+
+    def test_neighbours_consolas_parameter_is_not_a_passive_value(self):
+        # A crystal's frequency and an LED's colour, printed like the
+        # passives' values, are no passive's value.
+        for parameter in ("12MHz 9pF", "48MHz", "GREEN"):
+            value = altium_text(parameter, 120.0, 64.6, 127.0, 66.5,
+                                "#000080", font="Consolas", size=1.9)
+            page, component = self._consolas_passive_page(value)
+            pdf2kicad.assign_values(page, [component], set())
+            self.assertEqual(component["value"], "R", parameter)
+
+    def test_consolas_title_block_text_is_not_a_passive_value(self):
+        # The title block prints its fields navy as well, in the bottom
+        # right corner of the sheet.
+        reference = altium_text("R31", 250.0, 173.0, 254.0, 175.0,
+                                "#000080", size=2.0)
+        field = altium_text("10", 250.0, 177.0, 252.2, 178.9, "#000080",
+                            font="Consolas", size=1.9)
+        page = altium_page(texts=[reference, field])
+        pdf_dump.normalize_altium_page(page)
+        component = {
+            "reference": "R31",
+            "reference_text": reference,
+            "bbox": {"x0": 246.0, "y0": 172.0, "x1": 248.0, "y1": 176.0},
+            "pins": [],
+        }
+        pdf2kicad.assign_values(page, [component], set())
+        self.assertEqual(component["value"], "R")
+
+    def test_consolas_value_over_a_body_is_not_a_pin_name(self):
+        # Pin names are printed black: a navy parameter that reaches over
+        # another part's body is still one.
+        value = altium_text("4K7", 120.0, 64.6, 123.2, 66.5, "#000080",
+                            font="Consolas", size=1.9)
+        page, component = self._consolas_passive_page(value)
+        module = {
+            "reference": "U9",
+            "reference_text": None,
+            "bbox": {"x0": 110.0, "y0": 50.0, "x1": 140.0, "y1": 80.0},
+            "pins": [],
+        }
+        pdf2kicad.assign_values(page, [module, component], set())
+        self.assertEqual(component["value"], "4K7")
+
+    def test_consolas_parameter_below_a_header_is_not_the_value(self):
+        # A header's pitch, printed navy in Consolas below the body, is a
+        # parameter beside the value, not the value.
+        page = self._boxed_part(
+            "J4",
+            left=[],
+            right=[("1", "A"), ("2", "B"), ("3", "C"), ("4", "D")],
+            width=5.1,
+            height=12.7,
+        )
+        pitch = altium_text("2.00", 100.0, 72.8, 104.4, 74.7, "#000080",
+                            font="Consolas", size=1.9)
+        page["texts"].append(pitch)
+        semantic = decode_altium_page(page)
+        self.assertEqual(
+            [(c["reference"], c["value"]) for c in semantic["components"]],
+            [("J4", "J")],
+        )
+
 
 class AltiumPortTests(unittest.TestCase):
     def _port_polygon(self, x0, y0, x1, y1, tip=2.5):

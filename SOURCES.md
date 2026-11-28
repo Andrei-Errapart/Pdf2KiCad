@@ -45,10 +45,11 @@ Everything not attributed below is invented:
   recover Altium PDFs re-encoded to PDF/A", "pdf2kicad: keep a pinless
   box from taking a neighbour's designator" (the overview and
   power-diagram pages), "pdf2kicad: take rotated Altium header values,
-  never pin names" (the oscillator U3) and "pdf2kicad: take a value whose
-  text box grazes the body's bottom edge" (U3 to U7); beads
-  Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf, -0v8 and -gvs; the drawing
-  counts quoted in `README.md`.
+  never pin names" (the oscillator U3), "pdf2kicad: take a value whose
+  text box grazes the body's bottom edge" (U3 to U7) and "pdf2kicad: take
+  Altium ordering codes, Consolas values and P headers" (U2 and the
+  overview page); beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf, -0v8 and
+  -gvs; the drawing counts quoted in `README.md`.
 
 ### TE0725 FPGA module, Trenz Electronic
 
@@ -66,10 +67,11 @@ Everything not attributed below is invented:
   `865d54528686365fcf76291796ba599464dcb8f6431815bac40b5608878a3a9f`.
 - Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to
   PDF/A", "pdf_dump: read pin numbers printed inside the body on the
-  pin's row" (headers P1, P2 and P3) and "pdf2kicad: take rotated Altium
-  header values, never pin names" (U1, U2, U3 and J1); beads
-  Pdf2KiCad-4ic (dual-row header numbering) and -gvs; the drawing counts
-  quoted in `README.md`.
+  pin's row" (headers P1, P2 and P3), "pdf2kicad: take rotated Altium
+  header values, never pin names" (U1, U2, U3 and J1) and "pdf2kicad:
+  take Altium ordering codes, Consolas values and P headers" (P2, P3, R8
+  and the passives); beads Pdf2KiCad-4ic (dual-row header numbering) and
+  -gvs; the drawing counts quoted in `README.md`.
 
 ### ESP32-C3 0.42" OLED board, 01Space
 
