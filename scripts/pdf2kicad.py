@@ -742,6 +742,66 @@ def detect_sheet_names(pages: list[dict]) -> list[str]:
     return names
 
 
+def _closed_outlines(page: dict) -> dict[int, dict]:
+    """Map each curve of a closed body outline to that outline's bbox.
+
+    A closed outline, such as a circle, is one PDF path: its curves come
+    consecutively, each starting where the previous one ends and the last
+    returning to the first.  The curves of one outline share one bbox.
+    """
+    records = [
+        (index, curve)
+        for index, curve in enumerate(page.get("curves", []))
+        if curve.get("color") == BODY_COLOR and curve.get("points")
+    ]
+    outlines: dict[int, dict] = {}
+    start = 0
+    while start < len(records):
+        end, closed = start, False
+        while (
+            not closed
+            and end + 1 < len(records)
+            and records[end + 1][0] == records[end][0] + 1
+            and _point_close(
+                records[end][1]["points"][-1],
+                records[end + 1][1]["points"][0],
+                BODY_CURVE_JOIN_TOL,
+            )
+        ):
+            end += 1
+            closed = _point_close(
+                records[end][1]["points"][-1],
+                records[start][1]["points"][0],
+                BODY_CURVE_JOIN_TOL,
+            )
+        if not closed:
+            start += 1
+            continue
+        bbox = _bbox_union(
+            *(_curve_bbox(curve) for _index, curve in records[start:end + 1])
+        )
+        for index, _curve in records[start:end + 1]:
+            outlines[index] = bbox
+        start = end + 1
+    return outlines
+
+
+def _outlines_only_touch(first: dict | None, second: dict | None) -> bool:
+    """Whether two closed outlines meet without overlapping.
+
+    Outlines that only touch are separate glyphs: Altium test points stacked
+    on a 2.54 mm pitch have tangent circles, and joining them hands every
+    test point's pin to one body.  Outlines drawn across each other are one.
+    """
+    return (
+        first is not None
+        and second is not None
+        and first is not second
+        and _bboxes_touch(first, second, BODY_CURVE_JOIN_TOL)
+        and not _bboxes_touch(first, second, -BODY_CURVE_JOIN_TOL)
+    )
+
+
 def _geometry_clusters(
     page: dict,
     excluded_indexes: set[int],
@@ -972,6 +1032,7 @@ def _geometry_clusters(
         ):
             continue
         curve_records.append((index, curve, curve_bbox))
+    outlines = _closed_outlines(page)
 
     curve_parent = list(range(len(curve_records)))
 
@@ -993,6 +1054,9 @@ def _geometry_clusters(
                 first_bbox,
                 second_bbox,
                 BODY_CURVE_JOIN_TOL,
+            ) and not _outlines_only_touch(
+                outlines.get(curve_records[first_index][0]),
+                outlines.get(curve_records[second_index][0]),
             ):
                 curve_union(first_index, second_index)
 
@@ -1440,6 +1504,14 @@ def _augment_component_geometry(page: dict, component: dict) -> None:
         for index, curve in enumerate(page.get("curves", []))
         if curve.get("color") == BODY_COLOR and curve.get("points")
     ]
+    # A curve-only body keeps out a neighbour's outline that only touches
+    # one of its own, as stacked test point circles do.
+    outlines = _closed_outlines(page) if component.get("curve_indexes") else {}
+    held_outlines = [
+        outlines[index]
+        for index in component.get("curve_indexes", ())
+        if index in outlines
+    ]
     changed = True
     while changed:
         changed = False
@@ -1449,6 +1521,9 @@ def _augment_component_geometry(page: dict, component: dict) -> None:
                 curve_bbox,
                 bbox,
                 BODY_CURVE_JOIN_TOL,
+            ) or any(
+                _outlines_only_touch(outlines.get(index), held)
+                for held in held_outlines
             ):
                 continue
             curve_indexes.add(index)

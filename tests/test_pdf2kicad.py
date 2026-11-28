@@ -4620,14 +4620,51 @@ class AltiumTestPointTests(unittest.TestCase):
     def test_single_test_point_keeps_its_pin(self):
         self.assertEqual(self._pins(1), {"TP1": [(40.0, 30.0)]})
 
-    # Pdf2KiCad-obq: touching circles leave every test point pinless, so
-    # each test point in the stack loses its net.
-    @unittest.expectedFailure
     def test_stacked_test_points_keep_their_pins(self):
+        # Pin strokes snap to the 0.05 mm grid: the row at 32.54 reads 32.55.
         self.assertEqual(
             self._pins(2),
-            {"TP1": [(40.0, 30.0)], "TP2": [(40.0, 32.54)]},
+            {"TP1": [(40.0, 30.0)], "TP2": [(40.0, 32.55)]},
         )
+
+    def test_column_of_test_points_keeps_every_pin(self):
+        # The middle circle touches a neighbour above and below.
+        self.assertEqual(
+            self._pins(3),
+            {"TP1": [(40.0, 30.0)], "TP2": [(40.0, 32.55)],
+             "TP3": [(40.0, 35.1)]},
+        )
+
+    def test_stacked_test_points_take_only_their_own_circle(self):
+        semantic = decode_altium_page(self._page(3))
+        self.assertEqual(
+            {c["reference"]: c.get("curve_indexes")
+             for c in semantic["components"]},
+            {"TP1": {0, 1, 2, 3}, "TP2": {4, 5, 6, 7},
+             "TP3": {8, 9, 10, 11}},
+        )
+
+    def test_overlapping_circles_remain_one_body(self):
+        # Closed outlines that overlap, rather than touch, are one glyph:
+        # two circles drawn across each other with a pin on either side.
+        lines = [
+            altium_line("#000000", 60.0, 30.0, 65.1, 30.0),
+            altium_line("#000000", 68.9, 30.0, 74.0, 30.0),
+        ]
+        curves = (circle_curves(66.37, 30.0, 1.27, "#0000ff", None, 0.254)
+                  + circle_curves(67.63, 30.0, 1.27, "#0000ff", None,
+                                  0.254))
+        texts = [altium_text("T1", 65.1, 25.4, 67.6, 27.7, "#000080")]
+        (component,) = decode_altium_page(altium_page(
+            lines=lines, curves=curves, texts=texts
+        ))["components"]
+        self.assertEqual(component["reference"], "T1")
+        self.assertEqual(
+            sorted((pin["hot"]["x"], pin["hot"]["y"])
+                   for pin in component["pins"]),
+            [(60.0, 30.0), (74.0, 30.0)],
+        )
+        self.assertEqual(component["curve_indexes"], set(range(8)))
 
 
 class AltiumDesignatorPairingTests(unittest.TestCase):
