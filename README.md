@@ -41,9 +41,13 @@ absorbed into their symbols; one-pin symbols also hide generated pin numbers.
 Adjacent reference/value fields coalesced into one PDF text span are split
 before recovery, values printed directly below rectangular IC bodies are
 associated with those bodies, and connector pin labels that resemble
-designators remain pins rather than becoming bodyless components. Segmented
-round outlines used by ground points and testpoints are absorbed into their
-symbols instead of being emitted as standalone graphics.
+designators remain pins rather than becoming bodyless components. A
+designator that several bodies claim stays with one that has pins, or else
+with the nearest; the other pinless bodies, such as block-diagram boxes, stay
+graphics. A pin number is read beside its pin or, as some connector symbols
+print it, inside the body on the pin's row. Segmented round outlines used by
+ground points and testpoints are absorbed into their symbols instead of being
+emitted as standalone graphics.
 
 ## Altium Designer PDFs
 
@@ -66,20 +70,35 @@ list; a passive's value is never one of its printed tolerance, voltage,
 current or package parameters. A net label attaches to the wire under its
 baseline. Power ports drawn edge to edge, such as GND bars on adjacent pins,
 each become their own port, and port names are shared out nearest first; a
-text whose baseline lies on a wire is a net label, never a port name, and
-two port names printed as one span (`GNDGND`) are split again. Because such
-projects use flat net-identifier scope, every net label becomes a KiCad
-global label, and so does every Altium port: the filled arrow or box drawn
-in the accent colour with its name inside becomes a global label at the
-side a wire or pin ends on. Titles, page numbers, and sheet names are read
+text whose baseline lies on a wire is a net label rather than a port name,
+unless it sits where Altium prints the name, centred on the port's stem just
+past the end of its glyph; two port names printed as one span (`GNDGND`) are
+split again. A wire that hops over another with a small arc is rejoined,
+whether it runs horizontally or vertically. Because such projects use flat
+net-identifier scope, every net label becomes a KiCad global label, and so
+does every Altium port: the filled arrow or box drawn in the accent colour
+with its name inside becomes a global label at the side a wire or pin ends
+on. Titles, page numbers, and sheet names are read
 from the sheet-template title block; the template itself stays residual
 graphics. Not-fitted variant parts print dimmed gray and are recovered with
 KiCad's native do-not-populate state; because a gray pin stub and a gray
 body edge share colour and width, a stroke counts as a pin only when one of
 its ends hangs free of the rest of the part. Multi-channel designs can print
 one logical designator on several pages; duplicates are suffixed (`R13_2`)
-to keep the flat project annotation-unique. Buses and bus entries are not
-yet recovered; per-object color overrides fall back to residual graphics.
+to keep the flat project annotation-unique. Parts with pins come before
+pinless boxes in that numbering, so an overview block does not take a part's
+designator. Circles that only touch, such as test points stacked on a 2.54 mm
+pitch, stay separate symbols, and an output pin drawn behind an inversion
+bubble on a slanted edge is kept. Buses and bus entries are not yet
+recovered; per-object color overrides fall back to residual graphics.
+
+An Altium value is looked for beside the designator, directly below the body
+of a connector or IC (its text box may graze the body's edge), and rotated
+along the side of such a body. Parameters print navy and pin names black, so
+a black text inside a body is never a designator or a value. A passive also
+takes a value printed in navy Consolas, and a part other than a passive takes
+a value beside its designator only where the two share a row or a column. A
+part with no value found takes its designator prefix (`U`).
 
 Values ending in `*DNP` are cleaned and emitted with KiCad's native
 do-not-populate state and BOM exclusion. Optional passive enrichment can infer
