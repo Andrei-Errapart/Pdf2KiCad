@@ -94,6 +94,8 @@ Everything not attributed below is invented:
   `b9c3eab4e10bbf386855f358b2fa5ed137b8896fa8153f56c5c5375dc1d73317`.
 - Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to
   PDF/A", "pdf_dump: read pin numbers printed inside the body on the
-  pin's row" (header JP1) and "pdf2kicad: take rotated Altium header
-  values, never pin names" (B12, JP3 and pin labels read as designators);
-  bead Pdf2KiCad-8k5; the drawing counts quoted in `README.md`.
+  pin's row" (header JP1), "pdf2kicad: take rotated Altium header
+  values, never pin names" (B12, JP3 and pin labels read as designators)
+  and "pdf2kicad: keep Altium pin names inside a body from becoming
+  designators" (the display module JP3, its pin labels, D2 and R4);
+  beads Pdf2KiCad-8k5 and -2gk; the drawing counts quoted in `README.md`.

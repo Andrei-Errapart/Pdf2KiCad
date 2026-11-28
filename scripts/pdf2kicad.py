@@ -1452,6 +1452,7 @@ def _repair_mismatched_references(page: dict, components: list[dict]) -> None:
         for text in page["texts"]
         if (
             text.get("color") == "#000000"
+            and not text.get("pin_label")
             and pdf_dump.reference_re(page.get("flavor")).match(
                 text.get("text", "").strip()
             )

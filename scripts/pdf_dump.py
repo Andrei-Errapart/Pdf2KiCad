@@ -115,7 +115,7 @@ def is_reference_text(text: dict, flavor: str | None = None) -> bool:
         or value.upper() in REFERENCE_STOP_WORDS
     ):
         return False
-    if text.get("color") != "#000000":
+    if text.get("color") != "#000000" or text.get("pin_label"):
         return False
     if flavor == "altium" and not text.get("font", "").startswith("Times"):
         # Altium designators are Times New Roman; Courier hits are pin
@@ -2203,6 +2203,16 @@ def normalize_altium_page(page_data: dict) -> None:
         ):
             _remember_color(text)
             text["color"] = PIN_NAME_COLOR
+        elif color == "#000000" and any(
+            box["x0"] - GEOM_TOL <= cx <= box["x1"] + GEOM_TOL
+            and box["y0"] - GEOM_TOL <= cy <= box["y1"] + GEOM_TOL
+            for box in body_boxes
+        ):
+            # Pin names are also printed black in the Times New Roman the
+            # designators are printed navy in.  A black text inside a body
+            # shaped like a designator (C3A, D4) stays text and is never a
+            # designator.
+            text["pin_label"] = True
 
 
 def _altium_field_value(

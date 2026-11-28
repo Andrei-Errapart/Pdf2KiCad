@@ -5256,6 +5256,100 @@ class AltiumDesignatorPairingTests(unittest.TestCase):
         )
 
 
+class AltiumPinLabelTests(unittest.TestCase):
+    NAMES = ("C3A", "C3B", "VIO", "D4", "D5", "NRST")
+
+    @staticmethod
+    def _module(reference, names=NAMES, x0=150.0, y0=40.0):
+        # A display module drawn as one Altium part: pins on the left,
+        # numbers above the stubs, and the pin names inside the body in
+        # black Times New Roman, several of them shaped like designators.
+        # The navy designator sits below the body, further from its top
+        # edge than the first pin names.  A wire leaves the first pin.
+        x1, y1 = x0 + 11.4, y0 + 2.54 * (len(names) + 1)
+        lines = body_fill_lines(x0, y0, x1, y1) + [
+            altium_line("#000080", x0 - 12.0, y0 + 2.54, x0 - 5.1,
+                        y0 + 2.54),
+        ]
+        rectangles = [{"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                       "color": "#800000", "fill": None, "width": 0.042}]
+        texts = [altium_text(reference, x0, y1 + 0.4, x0 + 3.4, y1 + 2.7,
+                             "#000080")]
+        for index, name in enumerate(names):
+            row = y0 + 2.54 * (index + 1)
+            lines.append(altium_line("#000000", x0 - 5.1, row, x0, row))
+            texts.append(altium_text(str(index + 1), x0 - 3.0, row - 2.3,
+                                     x0 - 1.7, row, "#000000"))
+            texts.append(altium_text(name, x0 + 1.8, row - 1.0,
+                                     x0 + 1.8 + 1.3 * len(name), row + 1.3,
+                                     "#000000"))
+        return lines, rectangles, texts
+
+    def test_designator_shaped_pin_labels_stay_text(self):
+        # The pin names C3A, C3B, D4 and D5 were read as designators: the
+        # module took one of them as its own and the others became parts
+        # without pins (Pdf2KiCad-8k5).
+        lines, rectangles, texts = self._module("J6")
+        semantic = decode_altium_page(altium_page(
+            lines=lines, rectangles=rectangles, texts=texts
+        ))
+        self.assertEqual(
+            [(c["reference"], len(c["pins"]))
+             for c in semantic["components"]],
+            [("J6", 6)],
+        )
+        self.assertEqual(
+            sorted(int(p["number"])
+                   for p in semantic["components"][0]["pins"]),
+            [1, 2, 3, 4, 5, 6],
+        )
+        for label in texts:
+            if label["text"] in self.NAMES:
+                self.assertNotIn(pdf2kicad._text_key(label),
+                                 semantic["consumed_texts"], label["text"])
+
+    def test_capacitor_beside_the_module_keeps_its_designator(self):
+        # A decoupling capacitor above and left of the module.  Its navy
+        # designator is nearer the module's top edge than the module's
+        # own, so the module takes it first, cannot keep a C designator
+        # with six pins, and must then fall back on its own designator,
+        # not on a pin name inside its body.
+        lines, rectangles, texts = self._module("J6")
+        row, left, right = 37.0, 144.0, 145.05
+        lines += [
+            altium_line("#000000", left, row, left - 2.0, row),
+            altium_line("#000000", right, row, right + 2.0, row),
+            altium_line("#0000ff", left, row - 1.0, left, row + 1.0),
+            altium_line("#0000ff", right, row - 1.0, right, row + 1.0),
+        ]
+        texts += [
+            altium_text("C8", 143.0, 33.0, 146.0, 35.28, "#000080"),
+            altium_text("1uF", 138.0, 33.0, 141.5, 35.28, "#000080"),
+        ]
+        semantic = decode_altium_page(altium_page(
+            lines=lines, rectangles=rectangles, texts=texts
+        ))
+        self.assertEqual(
+            sorted((c["reference"], len(c["pins"]))
+                   for c in semantic["components"]),
+            [("C8", 2), ("J6", 6)],
+        )
+
+    def test_navy_designator_inside_the_body_still_names_the_part(self):
+        # Only a text printed black inside a body is a pin name; a
+        # designator moved inside the body is still printed navy.
+        lines, rectangles, texts = self._module("J6")
+        texts[0] = altium_text("J6", 156.0, 40.3, 159.4, 42.0, "#000080")
+        semantic = decode_altium_page(altium_page(
+            lines=lines, rectangles=rectangles, texts=texts
+        ))
+        self.assertEqual(
+            [(c["reference"], len(c["pins"]))
+             for c in semantic["components"]],
+            [("J6", 6)],
+        )
+
+
 class AltiumInversionBubbleTests(unittest.TestCase):
     @staticmethod
     def _page(bubble, clearance=0.0):
