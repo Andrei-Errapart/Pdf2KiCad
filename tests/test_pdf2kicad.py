@@ -4668,10 +4668,22 @@ class AltiumTestPointTests(unittest.TestCase):
 
 
 class AltiumDesignatorPairingTests(unittest.TestCase):
-    # Pdf2KiCad-6sz: the pinless logo box, whose own caption is not a
-    # designator, takes the header's designator; the header then becomes
-    # a duplicate, renamed J2_2.
-    @unittest.expectedFailure
+    @staticmethod
+    def _logo_box(x0, y0, x1, y1):
+        # A pinless certification-mark box: the body fill, a short caption
+        # above it, the overlay name below it and a note inside it.
+        lines = body_fill_lines(x0, y0, x1, y1)
+        rectangles = [{"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                       "color": "#000000", "fill": None, "width": 0.042}]
+        texts = [
+            altium_text("MRK", x0, y0 - 2.3, x0 + 3.4, y0, "#000080"),
+            altium_text("MRK-OVERLAY", x0, y1 + 0.3, x0 + 16.0, y1 + 2.6,
+                        "#000080"),
+            altium_text("Mark on overlay", x0 + 4.0, y0 + 2.6, x0 + 30.0,
+                        y0 + 5.5, "#000080", font="Verdana", size=2.92),
+        ]
+        return lines, rectangles, texts
+
     def test_logo_box_does_not_take_a_neighbouring_designator(self):
         lines, rectangles, texts = altium_header("J2", "Header 1x5")
         lines += body_fill_lines(20.0, 88.0, 70.0, 96.0)
@@ -4692,6 +4704,66 @@ class AltiumDesignatorPairingTests(unittest.TestCase):
                     if c.get("reference") == "J2"]
         self.assertEqual(len(carriers), 1)
         self.assertEqual(len(carriers[0]["pins"]), 5)
+
+    def test_logo_box_overlay_name_is_not_the_designators_value(self):
+        lines, rectangles, texts = altium_header("J2", "Header 1x5")
+        box = self._logo_box(20.0, 88.0, 70.0, 96.0)
+        semantic = decode_altium_page(altium_page(
+            lines=lines + box[0], rectangles=rectangles + box[1],
+            texts=texts + box[2],
+        ))
+        values = [c["value"] for c in semantic["components"]
+                  if c["reference"] == "J2"]
+        self.assertTrue(values)
+        self.assertNotIn("MRK-OVERLAY", values)
+
+    def test_logo_box_nearer_the_designator_still_yields_it(self):
+        # The header's designator floats 1 mm above its body, and the logo
+        # box ends half a millimetre short of the designator: the box is
+        # nearer, but the designator names the part with pins.
+        lines, rectangles, texts = altium_header("J2", "Header 1x5")
+        texts[-2] = altium_text("J2", 80.0, 96.7, 82.0, 99.0, "#000080")
+        box = self._logo_box(20.0, 88.0, 79.5, 96.7)
+        semantic = decode_altium_page(altium_page(
+            lines=lines + box[0], rectangles=rectangles + box[1],
+            texts=texts + box[2],
+        ))
+        self.assertEqual(
+            [(c["reference"], len(c["pins"]))
+             for c in semantic["components"]],
+            [("J2", 5)],
+        )
+
+    def test_nearest_of_two_pinless_boxes_keeps_a_shared_designator(self):
+        # Two pinless boxes stacked 4 mm apart, a designator printed on top
+        # of the lower one in place of its caption; it is the nearest
+        # designator to both boxes.
+        upper = self._logo_box(40.0, 60.0, 90.0, 68.0)
+        lower = self._logo_box(40.0, 74.3, 90.0, 82.3)
+        texts = [altium_text("H4", 40.0, 72.0, 43.0, 74.3, "#000080")]
+        semantic = decode_altium_page(altium_page(
+            lines=upper[0] + lower[0], rectangles=upper[1] + lower[1],
+            texts=texts + upper[2] + lower[2][1:],
+        ))
+        self.assertEqual(
+            [(c["reference"], c["bbox"]["y0"])
+             for c in semantic["components"]],
+            [("H4", 74.3)],
+        )
+
+    def test_pinless_box_keeps_its_own_designator_beside_a_header(self):
+        lines, rectangles, texts = altium_header("J2", "Header 1x5")
+        box = self._logo_box(20.0, 88.0, 70.0, 96.0)
+        box[2][0] = altium_text("H3", 20.0, 85.7, 23.0, 88.0, "#000080")
+        semantic = decode_altium_page(altium_page(
+            lines=lines + box[0], rectangles=rectangles + box[1],
+            texts=texts + box[2],
+        ))
+        self.assertEqual(
+            sorted((c["reference"], len(c["pins"]))
+                   for c in semantic["components"]),
+            [("H3", 0), ("J2", 5)],
+        )
 
 
 class AltiumInversionBubbleTests(unittest.TestCase):

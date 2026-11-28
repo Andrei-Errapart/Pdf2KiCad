@@ -1469,6 +1469,38 @@ def _repair_mismatched_references(page: dict, components: list[dict]) -> None:
         reserved.add(_text_key(replacement))
 
 
+def _release_shared_references(components: list[dict]) -> None:
+    """Leave a designator that several bodies claim to one of them.
+
+    Each body takes its nearest designator text on its own, so a pinless
+    box with none of its own, such as an Altium logo placeholder, takes a
+    neighbour's.  The designator goes to a body with pins if one claims
+    it, else to the nearest claimant; the other pinless claimants lose it
+    and, like any body without a designator, are dropped.  A body with
+    pins keeps its claim.
+    """
+    claims: dict[tuple, list[dict]] = {}
+    for component in components:
+        reference_text = component.get("reference_text")
+        if reference_text:
+            claims.setdefault(_text_key(reference_text), []).append(component)
+    for claimants in claims.values():
+        if len(claimants) < 2:
+            continue
+        text_bbox = _text_bbox(claimants[0]["reference_text"])
+        owner = min(
+            claimants,
+            key=lambda component: (
+                not component.get("pins"),
+                _bbox_distance(component["bbox"], text_bbox),
+            ),
+        )
+        for component in claimants:
+            if component is not owner and not component.get("pins"):
+                component["reference"] = None
+                component["reference_text"] = None
+
+
 def _augment_component_geometry(page: dict, component: dict) -> None:
     """Pull disconnected PDF body strokes back into their native symbol."""
     bbox = component["bbox"]
@@ -1827,6 +1859,7 @@ def decode_components(page: dict) -> tuple[list[dict], set[tuple], set[int]]:
                 reference_text,
             )
     _repair_mismatched_references(page, known)
+    _release_shared_references(known)
     for component in known:
         reference_text = component.get("reference_text")
         if reference_text:

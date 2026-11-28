@@ -41,9 +41,11 @@ Everything not attributed below is invented:
   was byte-identical to the copy the fixtures were drawn from.
 - Used in: the `tests/test_pdf2kicad.py` fixtures whose comments name
   TE0725LP (the V_P/V_N label stack, the GND bars on U2 A0–A2, the U1 pin P4
-  grid-midpoint snap) and the PDF/A palette tests; the commit "pdf2kicad:
-  recover Altium PDFs re-encoded to PDF/A"; beads Pdf2KiCad-q7x, -3rk, -hec
-  and -01x; the drawing counts quoted in `README.md`.
+  grid-midpoint snap) and the PDF/A palette tests; the commits "pdf2kicad:
+  recover Altium PDFs re-encoded to PDF/A" and "pdf2kicad: keep a pinless
+  box from taking a neighbour's designator" (the overview and
+  power-diagram pages); beads Pdf2KiCad-q7x, -3rk, -hec, -01x and -cnf;
+  the drawing counts quoted in `README.md`.
 
 ### TE0725 FPGA module, Trenz Electronic
 
