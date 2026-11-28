@@ -99,6 +99,12 @@ ALTIUM_REF_RE = re.compile(
     r"|ZD)\d+[A-Z]?$"
 )
 
+# USB1 names a connector, but USB2 and USB3 are also interfaces: such a text
+# is a designator at a symbol body only, and otherwise a note or a value.
+ALTIUM_BODY_REF_RE = re.compile(r"^USB\d+[A-Z]?$")
+# A designator with any prefix, where Altium marks the text as one.
+ALTIUM_MARKED_REF_RE = re.compile(r"^[A-Za-z]+\d+[A-Z]?$")
+
 
 def reference_re(flavor: str | None = None) -> "re.Pattern[str]":
     """The designator pattern of the authoring tool."""
@@ -107,11 +113,26 @@ def reference_re(flavor: str | None = None) -> "re.Pattern[str]":
 REFERENCE_STOP_WORDS = {"X5R", "X6S", "X7R", "X8R", "C0G", "NP0", "Y5V", "Z5U"}
 
 
-def is_reference_text(text: dict, flavor: str | None = None) -> bool:
-    """Whether a text span can name a component reference."""
+def is_reference_text(
+    text: dict, flavor: str | None = None, at_body: bool = False
+) -> bool:
+    """Whether a text span can name a component reference.
+
+    ``at_body`` is for a text standing at a symbol body it may name.
+    """
     value = text.get("text", "").strip()
     if (
-        not reference_re(flavor).match(value)
+        not (
+            reference_re(flavor).match(value)
+            or (
+                at_body
+                and flavor == "altium"
+                and (
+                    text.get("designator")
+                    or ALTIUM_BODY_REF_RE.match(value)
+                )
+            )
+        )
         or value.upper() in REFERENCE_STOP_WORDS
     ):
         return False
@@ -496,7 +517,11 @@ def _nearest_reference(
     refs = [
         text
         for text in texts
-        if is_reference_text(text, flavor)
+        if is_reference_text(
+            text,
+            flavor,
+            at_body=_point_in_rect_margin(*_text_center(text), bbox, 8.0),
+        )
     ]
     if not refs:
         return None
@@ -507,6 +532,16 @@ def _nearest_reference(
         nearest_x = max(bbox["x0"], min(cx, bbox["x1"]))
         dist = math.hypot(cx - nearest_x, cy - bbox["y0"])
         inside_or_near = _point_in_rect_margin(cx, cy, bbox, 8.0)
+        if (
+            flavor == "altium"
+            and -GEOM_TOL <= text["y"] - bbox["y1"] <= 2.54
+            and text["x1"] >= bbox["x0"]
+            and text["x"] <= bbox["x1"]
+        ):
+            # Altium also prints designators directly below the body, out
+            # of reach of a tall body's top edge.  No text away from the
+            # body is preferred to one there.
+            dist = min(dist, 25.0)
         penalty = 0.0 if inside_or_near else 25.0
         return (dist + penalty, dist)
 
@@ -2285,6 +2320,18 @@ def normalize_altium_page(page_data: dict) -> None:
             # designator.
             text["pin_label"] = True
 
+    for marker in page_data.get("component_markers", []):
+        if not ALTIUM_MARKED_REF_RE.match(marker["text"]):
+            continue
+        for text in texts:
+            cx, cy = _text_center(text)
+            if (
+                text.get("text", "").strip() == marker["text"]
+                and marker["x"] <= cx <= marker["x1"]
+                and marker["y"] <= cy <= marker["y1"]
+            ):
+                text["designator"] = True
+
 
 def _altium_field_value(
     label: dict,
@@ -2356,10 +2403,42 @@ def decode_worksheet_altium(page_data: dict) -> dict | None:
     return {"fields": fields}
 
 
+def _mark_altium_pin_numbers(page_data: dict, bodies: list[dict]) -> None:
+    """Keep the pin numbers of Altium bodies from becoming designators.
+
+    Contact numbers such as B12 are shaped like designators and printed in
+    their font.  A text that numbers a pin and is printed along its stub is
+    marked like a pin name inside a body: it stays a pin number or a text.
+    """
+    numbers = set()
+    for bbox in bodies:
+        for pin in _pins_for_body(
+            bbox,
+            page_data["lines"],
+            page_data["texts"],
+            curves=page_data["curves"],
+            flavor="altium",
+        ):
+            text = pin.get("number_text")
+            if not text:
+                continue
+            axis = "x" if pin["side"] in ("left", "right") else "y"
+            center = (text[axis] + text[axis + "1"]) / 2
+            ends = sorted((pin["hot"][axis], pin["other"][axis]))
+            if ends[0] <= center <= ends[1]:
+                numbers.add((text["text"], text["x"], text["y"]))
+    for text in page_data["texts"]:
+        if (text["text"], text["x"], text["y"]) in numbers:
+            text["pin_label"] = True
+
+
 def decode_page(page_data: dict) -> dict:
     """Infer schematic objects from OrCAD PDF drawing primitives."""
     components = []
-    for bbox in _find_body_rectangles(page_data["lines"], page_data["rectangles"]):
+    bodies = _find_body_rectangles(page_data["lines"], page_data["rectangles"])
+    if page_data.get("flavor") == "altium":
+        _mark_altium_pin_numbers(page_data, bodies)
+    for bbox in bodies:
         ref = _nearest_reference(bbox, page_data["texts"], page_data.get("flavor"))
         pins = _pins_for_body(
             bbox,
@@ -2513,10 +2592,12 @@ def extract_drawings(
     return lines, curves, rectangles
 
 
-def extract_texts(page, raw: bool):
+def extract_texts(page, raw: bool, markers: list[dict] | None = None):
     """Extract all text spans from a page.
 
     Returns [{"text", "x", "y", "x1", "y1", "size", "angle", "color", "font"}, ...]
+    The designators Altium prints invisibly over the visible ones are added
+    to ``markers``.
     """
     conv = (lambda v: round(v, 3)) if raw else pt2mm
     td = page.get_text("dict")
@@ -2534,6 +2615,15 @@ def extract_texts(page, raw: bool):
                 if span.get('alpha', 255) == 0:
                     # Fully transparent spans are invisible marker text
                     # (Altium emits per-component "CO<ref>" markers).
+                    if markers is not None and txt.startswith("CO"):
+                        bbox = span.get('bbox', [0, 0, 0, 0])
+                        markers.append({
+                            "text": txt[2:],
+                            "x": conv(bbox[0]),
+                            "y": conv(bbox[1]),
+                            "x1": conv(bbox[2]),
+                            "y1": conv(bbox[3]),
+                        })
                     continue
                 bbox = span.get('bbox', [0, 0, 0, 0])
                 angle = _span_angle({'dir': line_dir})
@@ -2563,7 +2653,8 @@ def dump_page(
 ) -> dict:
     """Extract all vector elements from a single page."""
     lines, curves, rectangles = extract_drawings(page, raw, drawings, flavor)
-    texts = extract_texts(page, raw)
+    markers = []
+    texts = extract_texts(page, raw, markers)
 
     pw, ph = page.rect.width, page.rect.height
     conv = (lambda v: round(v, 3)) if raw else pt2mm
@@ -2578,6 +2669,8 @@ def dump_page(
     }
     if flavor and flavor != "orcad":
         result["flavor"] = flavor
+    if flavor == "altium" and markers:
+        result["component_markers"] = markers
     if flavor == "altium" and not raw:
         normalize_altium_page(result)
     if decode:

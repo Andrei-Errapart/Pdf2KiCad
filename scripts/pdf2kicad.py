@@ -1489,12 +1489,8 @@ def _repair_mismatched_references(page: dict, components: list[dict]) -> None:
     references = [
         text
         for text in page["texts"]
-        if (
-            text.get("color") == "#000000"
-            and not text.get("pin_label")
-            and pdf_dump.reference_re(page.get("flavor")).match(
-                text.get("text", "").strip()
-            )
+        if pdf_dump.is_reference_text(
+            text, page.get("flavor"), at_body=True
         )
     ]
     reserved = {
@@ -2391,6 +2387,14 @@ def assign_values(
         reference_prefix = component["value"]
         if not reference_text:
             continue
+        # A prefix off the Altium list (USB, or one known from a marker)
+        # says nothing about the part, but its designator stands at a body.
+        # Its value is taken from the designator's row or from the line
+        # directly below the body, where Altium prints it by default.
+        unlisted = (
+            page.get("flavor") == "altium"
+            and not reference_re.match(component["reference"])
+        )
         reference_bbox = _text_bbox(reference_text)
         reference_center = (
             (reference_bbox["x0"] + reference_bbox["x1"]) / 2,
@@ -2414,6 +2418,7 @@ def assign_values(
                 not value
                 or (text.get("color") != "#000000" and not consolas_value)
                 or reference_re.match(value)
+                or text.get("designator")
             ):
                 continue
             if (
@@ -2504,6 +2509,11 @@ def assign_values(
                     and min(reference_bbox["y1"], text_bbox["y1"])
                     <= max(reference_bbox["y0"], text_bbox["y0"])
                 )
+                and not (
+                    unlisted
+                    and min(reference_bbox["y1"], text_bbox["y1"])
+                    <= max(reference_bbox["y0"], text_bbox["y0"])
+                )
             ):
                 # Capture centers or aligns reference/value text along the
                 # symbol axis.
@@ -2587,6 +2597,7 @@ def assign_values(
                         page.get("flavor") == "altium"
                         and reference_prefix == "P"
                     )
+                    or unlisted
                 )
                 and not (
                     reference_prefix == "U"
@@ -2615,7 +2626,7 @@ def assign_values(
                 if (
                     # Altium's text box may graze the body's bottom edge.
                     gap >= -GEOM_TOL
-                    and gap <= max(3.0, size * 2.8)
+                    and gap <= (size if unlisted else max(3.0, size * 2.8))
                     and horizontal_gap <= max(1.5, size * 1.4)
                     and min(
                         left_protrusion,

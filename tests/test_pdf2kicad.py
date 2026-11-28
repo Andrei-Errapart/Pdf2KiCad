@@ -5850,6 +5850,436 @@ class AltiumPinLabelTests(unittest.TestCase):
         )
 
 
+class AltiumConnectorDesignatorTests(unittest.TestCase):
+    ROWS = 4
+    NUMBERS = sorted([f"A{row}" for row in range(1, ROWS + 1)]
+                     + [f"B{row + 8}" for row in range(1, ROWS + 1)])
+
+    @classmethod
+    def _connector(cls, reference, x0=80.0, y0=60.0):
+        # A USB-C receptacle: contacts A1.. down the left side and B12..
+        # down the right one, each number in black Times New Roman on its
+        # pin stub, the pin names inside the body.  The navy designator
+        # stands on the top edge, the navy part number under the bottom
+        # right corner.  B12 is nearer the top edge than the designator.
+        x1, y1 = x0 + 22.8, y0 + 2.54 * (cls.ROWS + 1)
+        lines = body_fill_lines(x0, y0, x1, y1)
+        rectangles = [{"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                       "color": "#800000", "fill": None, "width": 0.042}]
+        texts = [
+            altium_text(reference, x0, y0 - 2.3, x0 + 1.4 * len(reference),
+                        y0, "#000080"),
+            altium_text("MJ-4TC", x1 - 4.0, y1 + 0.4, x1 + 5.0, y1 + 2.7,
+                        "#000080"),
+        ]
+        for index in range(cls.ROWS):
+            row = y0 + 2.54 * (index + 1)
+            left, right = f"A{index + 1}", f"B{12 - index}"
+            lines += [
+                altium_line("#000000", x0 - 7.6, row, x0, row),
+                altium_line("#000000", x1, row, x1 + 7.6, row),
+            ]
+            texts += [
+                altium_text(left, x0 - 4.8, row - 2.25, x0 - 2.0, row + 0.03,
+                            "#000000"),
+                altium_text(right, x1 + 2.1, row - 2.25,
+                            x1 + 2.1 + 1.3 * len(right), row + 0.03,
+                            "#000000"),
+                altium_text("DP", x0 + 1.8, row - 1.0, x0 + 4.8, row + 1.3,
+                            "#000000"),
+                altium_text("DN", x1 - 4.8, row - 1.0, x1 - 1.8, row + 1.3,
+                            "#000000"),
+            ]
+        # A wire leaves the first left contact.
+        lines.append(altium_line("#000080", x0 - 20.0, y0 + 2.54, x0 - 7.6,
+                                 y0 + 2.54))
+        return lines, rectangles, texts
+
+    @classmethod
+    def _decode(cls, reference, extra_lines=(), extra_texts=()):
+        lines, rectangles, texts = cls._connector(reference)
+        return decode_altium_page(altium_page(
+            lines=lines + list(extra_lines), rectangles=rectangles,
+            texts=texts + list(extra_texts),
+        ))
+
+    def test_usb_connector_takes_its_own_designator_and_value(self):
+        # Pdf2KiCad-2gk: the contact number B12 named the connector.
+        (connector,) = self._decode("USB4")["components"]
+        self.assertEqual(
+            (connector["reference"], connector["value"]), ("USB4", "MJ-4TC")
+        )
+        self.assertEqual(
+            sorted(pin["number"] for pin in connector["pins"]), self.NUMBERS
+        )
+
+    def test_pin_number_never_names_a_part(self):
+        # A connector whose designator has an unknown prefix: no contact
+        # number may stand in for it, nor become a part of its own.
+        semantic = self._decode("QZX4")
+        self.assertEqual([c["reference"] for c in semantic["components"]],
+                         [])
+
+    def test_pin_number_never_replaces_an_impossible_designator(self):
+        # A resistor's designator, the nearest to the connector's top edge,
+        # cannot name a part of eight pins.
+        semantic = self._decode("QZX4", extra_texts=[
+            altium_text("R61", 88.0, 56.0, 91.0, 58.3, "#000080"),
+        ])
+        self.assertNotIn(
+            "B", {c["reference"][0] for c in semantic["components"]}
+        )
+
+    def test_usb_designator_replaces_an_impossible_one(self):
+        # The same, with the connector's own designator to fall back on.
+        row, art = 56.5, "#0000ff"
+        corners = [(87.0, 56.0), (87.0, 57.0), (84.4, 57.0), (84.4, 56.0),
+                   (87.0, 56.0)]
+        semantic = self._decode("USB4", extra_lines=[
+            altium_line("#000000", 84.4, row, 81.8, row),
+            altium_line("#000000", 87.0, row, 89.6, row),
+            *(altium_line(art, *start, *end)
+              for start, end in zip(corners, corners[1:])),
+        ], extra_texts=[
+            altium_text("R61", 88.0, 57.9, 91.0, 60.2, "#000080"),
+        ])
+        self.assertEqual(
+            [(c["reference"], len(c["pins"]))
+             for c in semantic["components"]],
+            [("R61", 2), ("USB4", 8)],
+        )
+
+    def test_designator_printed_over_a_pin_stub_still_names_its_part(self):
+        # A resistor's designator stands on its left pin just as a pin
+        # number does, but is printed navy.
+        row, art = 100.0, "#0000ff"
+        corners = [(60.0, 99.5), (62.6, 99.5), (62.6, 100.5), (60.0, 100.5),
+                   (60.0, 99.5)]
+        semantic = self._decode("USB4", extra_lines=[
+            altium_line("#000000", 60.0, row, 57.4, row),
+            altium_line("#000000", 62.6, row, 65.2, row),
+            *(altium_line(art, *start, *end)
+              for start, end in zip(corners, corners[1:])),
+        ], extra_texts=[
+            altium_text("R8", 57.6, 97.77, 59.9, 100.03, "#000080"),
+        ])
+        self.assertEqual(
+            [(c["reference"], len(c["pins"]))
+             for c in semantic["components"]],
+            [("R8", 2), ("USB4", 8)],
+        )
+
+    def test_black_designator_beside_the_pins_still_names_the_part(self):
+        # A sheet whose designators were made black: one standing on the
+        # body, not on a pin stub, is not taken for a pin number even where
+        # the first pin below it prints none.
+        lines, rectangles, texts = self._connector("J4")
+        texts[0] = altium_text("J4", 80.0, 58.5, 82.8, 60.8, "#000000")
+        texts = [text for text in texts if text["text"] != "A1"]
+        (connector,) = decode_altium_page(altium_page(
+            lines=lines, rectangles=rectangles, texts=texts
+        ))["components"]
+        self.assertEqual(connector["reference"], "J4")
+
+    def test_usb_net_label_stays_a_label(self):
+        semantic = self._decode(
+            "J4",
+            extra_lines=[altium_line("#000080", 30.0, 100.0, 45.0, 100.0)],
+            extra_texts=[altium_text("USB2", 31.0, 97.8, 37.0, 100.03,
+                                     "#800000")],
+        )
+        self.assertEqual([c["reference"] for c in semantic["components"]],
+                         ["J4"])
+        self.assertEqual([label["name"]
+                          for label in semantic["global_labels"]], ["USB2"])
+
+    def test_usb_pin_name_stays_text(self):
+        lines, rectangles, texts = self._connector("J4")
+        for text in texts:
+            if text["text"] == "DP":
+                text["text"] = "USB3"
+        semantic = decode_altium_page(altium_page(
+            lines=lines, rectangles=rectangles, texts=texts
+        ))
+        self.assertEqual([c["reference"] for c in semantic["components"]],
+                         ["J4"])
+
+    def test_usb_note_away_from_the_body_does_not_name_it(self):
+        semantic = self._decode("QZX4", extra_texts=[
+            altium_text("USB2", 112.0, 50.0, 118.0, 52.3, "#000080"),
+        ])
+        self.assertEqual(semantic["components"], [])
+
+    def test_usb_note_is_not_a_part(self):
+        # Navy notes naming an interface, one fused with the next word.
+        semantic = self._decode("J4", extra_texts=[
+            altium_text("USB2", 150.0, 120.0, 156.0, 122.3, "#000080"),
+            altium_text("USB3 hub", 150.0, 130.0, 160.0, 132.3, "#000080"),
+        ])
+        self.assertEqual([c["reference"] for c in semantic["components"]],
+                         ["J4"])
+
+
+class AltiumComponentMarkerTests(unittest.TestCase):
+    """Altium prints an invisible "CO" + designator over each designator."""
+
+    @staticmethod
+    def _controller(reference="MCX2", marker=True, x0=100.0, y0=60.0):
+        # A controller whose designator has a prefix no list knows, printed
+        # below the bottom left corner, and its marker.
+        x1, y1 = x0 + 30.0, y0 + 10.16
+        lines = body_fill_lines(x0, y0, x1, y1)
+        texts = [altium_text(reference, x0, y1 + 0.4,
+                             x0 + 1.4 * len(reference), y1 + 2.7, "#000080")]
+        for index in range(3):
+            row = y0 + 2.54 * (index + 1)
+            lines += [
+                altium_line("#000000", x0 - 5.1, row, x0, row),
+                altium_line("#000000", x1, row, x1 + 5.1, row),
+            ]
+            texts += [
+                altium_text(str(index + 1), x0 - 3.0, row - 2.25, x0 - 1.7,
+                            row + 0.03, "#000000"),
+                altium_text(str(6 - index), x1 + 1.7, row - 2.25, x1 + 3.0,
+                            row + 0.03, "#000000"),
+            ]
+        lines.append(altium_line("#000080", x0 - 20.0, y0 + 2.54, x0 - 5.1,
+                                 y0 + 2.54))
+        markers = [{"text": reference, "x": x0 - 0.1, "y": y1 - 0.6,
+                    "x1": x0 + 1.5 * len(reference), "y1": y1 + 2.5}]
+        return altium_page(
+            lines=lines, texts=texts,
+            rectangles=[{"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                         "color": "#800000", "fill": None, "width": 0.042}],
+            **({"component_markers": markers} if marker else {}),
+        )
+
+    @staticmethod
+    def _parts(page):
+        return [(c["reference"], len(c["pins"]))
+                for c in decode_altium_page(page)["components"]]
+
+    def test_marked_designator_names_a_part_whatever_its_prefix(self):
+        # Pdf2KiCad-2gk: the controller decoded with no designator and was
+        # left out.
+        self.assertEqual(self._parts(self._controller()), [("MCX2", 6)])
+
+    def test_unmarked_text_with_an_unknown_prefix_names_no_part(self):
+        self.assertEqual(self._parts(self._controller(marker=False)), [])
+
+    def test_marker_names_only_the_text_it_lies_over(self):
+        # The marker of a part of that name lies elsewhere on the sheet.
+        for axis in ("x", "y"):
+            page = self._controller()
+            page["component_markers"][0][axis] += 30.0
+            page["component_markers"][0][axis + "1"] += 30.0
+            self.assertEqual(self._parts(page), [], axis)
+
+    def test_marker_names_only_a_text_it_spells(self):
+        page = self._controller()
+        page["component_markers"][0]["text"] = "MCX21"
+        self.assertEqual(self._parts(page), [])
+
+    def test_part_named_like_a_pin_number_leaves_the_number_alone(self):
+        # A part A1 elsewhere on the sheet; the controller's top right pin
+        # is numbered A1 too.
+        page = self._controller()
+        for text in page["texts"]:
+            if text["text"] == "6":
+                text["text"] = "A1"
+        page["texts"].append(
+            altium_text("A1", 200.0, 50.0, 203.0, 52.3, "#000080")
+        )
+        page["component_markers"].append(
+            {"text": "A1", "x": 199.9, "y": 49.2, "x1": 203.3, "y1": 52.0}
+        )
+        (controller,) = decode_altium_page(page)["components"]
+        self.assertEqual(controller["reference"], "MCX2")
+        self.assertIn("A1", [pin["number"] for pin in controller["pins"]])
+
+    def test_marked_name_without_a_number_is_no_designator(self):
+        self.assertEqual(self._parts(self._controller("MARK")), [])
+
+    def test_marked_part_takes_the_value_below_its_body(self):
+        # Two overlay boxes one above the other: the value under the upper
+        # one is nearer the lower one's designator than its own value is.
+        lines, rectangles, texts, markers = [], [], [], []
+        for reference, value, y0 in (("MECH3", "PLATE UPPER", 60.0),
+                                     ("ART2", "PLATE LOWER", 74.0)):
+            x0, x1, y1 = 100.0, 132.0, y0 + 7.6
+            lines += body_fill_lines(x0, y0, x1, y1)
+            rectangles.append({"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                               "color": "#800000", "fill": None,
+                               "width": 0.042})
+            texts += [
+                altium_text(reference, x0, y0 - 2.3, x0 + 7.0, y0,
+                            "#000080"),
+                altium_text(value, x0, y1 + 0.3, x0 + 16.0, y1 + 2.6,
+                            "#000080"),
+            ]
+            markers.append({"text": reference, "x": x0 - 0.1,
+                            "y": y0 - 3.0, "x1": x0 + 7.5, "y1": y0 - 0.1})
+        semantic = decode_altium_page(altium_page(
+            lines=lines, rectangles=rectangles, texts=texts,
+            component_markers=markers,
+        ))
+        self.assertEqual(
+            {c["reference"]: c["value"]
+             for c in semantic["components"]}["ART2"],
+            "PLATE LOWER",
+        )
+
+    def test_marked_part_takes_the_value_on_its_designators_row(self):
+        page = self._controller()
+        page["texts"].append(
+            altium_text("PLX-77", 109.0, 70.56, 118.0, 72.86, "#000080")
+        )
+        (controller,) = decode_altium_page(page)["components"]
+        self.assertEqual(controller["value"], "PLX-77")
+
+    def test_second_line_below_a_marked_body_is_not_its_value(self):
+        # The first line, a part number in a colour of its own, is not
+        # recognized; the second is the package.
+        page = self._controller()
+        page["texts"] += [
+            altium_text("PLX-77", 116.0, 70.56, 125.0, 72.86, "#0000ff"),
+            altium_text("QFX24", 116.0, 73.1, 125.0, 75.4, "#000080"),
+        ]
+        (controller,) = decode_altium_page(page)["components"]
+        self.assertEqual(controller["value"], "MCX")
+
+    def test_marked_designator_is_not_a_value(self):
+        # The designator of another part stands under a header, where a
+        # header's value is printed.
+        lines, rectangles, texts = altium_header("J2", "Header 1x5")
+        texts[-1] = altium_text("MCX2", 80.0, 113.0, 85.5, 115.3, "#000080")
+        page = altium_page(
+            lines=lines, rectangles=rectangles, texts=texts,
+            component_markers=[{"text": "MCX2", "x": 79.9, "y": 112.2,
+                                "x1": 86.0, "y1": 115.0}],
+        )
+        self.assertEqual(
+            [c["value"] for c in decode_altium_page(page)["components"]
+             if c["reference"] == "J2"],
+            ["J"],
+        )
+
+    def test_markers_are_read_from_the_page(self):
+        mm = 72 / 25.4
+        page = fitz.open().new_page(width=297 * mm, height=210 * mm)
+        page.insert_text((100 * mm, 60 * mm), "MCX2", fontname="tiro",
+                         fontsize=2.28 * mm, color=(0, 0, 0.502))
+        for value, y in (("COMCX2 ", 60.0), ("PIMCX201 ", 70.0)):
+            page.insert_text((100 * mm, y * mm), value, fontname="cour",
+                             fontsize=3 * mm, render_mode=3)
+        dumped = pdf_dump.dump_page(page, raw=False, flavor="altium")
+        self.assertEqual([text["text"] for text in dumped["texts"]],
+                         ["MCX2"])
+        self.assertEqual(
+            [marker["text"] for marker in dumped["component_markers"]],
+            ["MCX2"],
+        )
+        self.assertTrue(pdf_dump.is_reference_text(
+            dumped["texts"][0], "altium", at_body=True
+        ))
+        # Other tools print no such markers.
+        self.assertNotIn("component_markers",
+                         pdf_dump.dump_page(page, raw=False))
+
+
+class AltiumTallBodyTests(unittest.TestCase):
+    @staticmethod
+    def _tall_part(designator, x0=100.0, y0=40.0, height=76.2):
+        # A controller on a tall body with six pins on its left side; the
+        # designator text is given by the test.
+        x1, y1 = x0 + 30.0, y0 + height
+        lines = body_fill_lines(x0, y0, x1, y1)
+        texts = [designator]
+        for index in range(6):
+            row = y0 + 2.54 * (index + 1)
+            lines.append(altium_line("#000000", x0 - 5.1, row, x0, row))
+            texts.append(altium_text(str(index + 1), x0 - 3.0, row - 2.25,
+                                     x0 - 1.7, row + 0.03, "#000000"))
+        rectangles = [{"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                       "color": "#800000", "fill": None, "width": 0.042}]
+        return lines, rectangles, texts
+
+    BELOW = altium_text("U7", 100.0, 116.6, 103.0, 118.9, "#000080")
+    ABOVE = altium_text("U7", 100.0, 37.7, 103.0, 40.0, "#000080")
+
+    @staticmethod
+    def _two_terminal(reference, x, y):
+        # A small part, a box with a pin on either side, with its
+        # designator above it.
+        art = "#0000ff"
+        corners = [(x, y - 0.5), (x + 2.6, y - 0.5), (x + 2.6, y + 0.5),
+                   (x, y + 0.5), (x, y - 0.5)]
+        lines = [
+            altium_line("#000000", x, y, x - 2.6, y),
+            altium_line("#000000", x + 2.6, y, x + 5.2, y),
+            *(altium_line(art, *start, *end)
+              for start, end in zip(corners, corners[1:])),
+        ]
+        return lines, [altium_text(reference, x, y - 2.9, x + 2.4, y - 0.6,
+                                   "#000080")]
+
+    def _parts(self, designator, neighbours=()):
+        lines, rectangles, texts = self._tall_part(
+            copy.deepcopy(designator)
+        )
+        for extra_lines, extra_texts in neighbours:
+            lines += extra_lines
+            texts += extra_texts
+        return [(c["reference"], len(c["pins"]))
+                for c in decode_altium_page(altium_page(
+                    lines=lines, rectangles=rectangles, texts=texts,
+                ))["components"]]
+
+    def test_designator_above_a_tall_body_names_it(self):
+        self.assertEqual(self._parts(self.ABOVE), [("U7", 6)])
+
+    def test_designator_below_a_tall_body_names_it(self):
+        # Pdf2KiCad-2gk: the distance to a designator was measured from
+        # the top edge alone, so below a tall body it was out of reach.
+        self.assertEqual(self._parts(self.BELOW), [("U7", 6)])
+
+    def test_designator_at_a_tall_body_beats_one_near_its_top_edge(self):
+        # A diode's designator 12 mm to the right of the top edge is nearer
+        # that edge than the body's own designator, but not at the body.
+        lines, texts = self._two_terminal("D3", 142.0, 43.0)
+        self.assertEqual(self._parts(self.BELOW, [(lines, texts)]),
+                         [("D3", 2), ("U7", 6)])
+
+    def test_designator_beside_a_tall_body_does_not_name_it(self):
+        # A diode beside the body, 38 mm below its top edge and 5 mm clear
+        # of its right side.
+        lines, texts = self._two_terminal("D3", 138.0, 80.0)
+        self.assertEqual(self._parts(self.BELOW, [(lines, texts)]),
+                         [("D3", 2), ("U7", 6)])
+
+    def test_note_deep_inside_a_tall_body_does_not_name_it(self):
+        note = altium_text("U9", 110.0, 89.0, 113.0, 91.3, "#000080")
+        below = copy.deepcopy(self.BELOW)
+        self.assertEqual(self._parts(note, [([], [below])]), [("U7", 6)])
+
+    def test_designator_farther_below_a_tall_body_does_not_name_it(self):
+        # The body's own designator has an unknown prefix; a diode stands
+        # some way below the body.
+        lines, texts = self._two_terminal("D5", 110.0, 124.0)
+        self.assertEqual(
+            self._parts({**self.BELOW, "text": "QZX7"}, [(lines, texts)]),
+            [("D5", 2)],
+        )
+
+    def test_designator_below_a_body_stays_with_the_part_it_names(self):
+        # The designator of the diode under the body lies nearer the
+        # body's bottom edge than the body's own does to the top edge.
+        lines, texts = self._two_terminal("D5", 110.0, 119.4)
+        above = {**self.ABOVE, "y": 35.0, "y1": 37.3}
+        self.assertEqual(self._parts(above, [(lines, texts)]),
+                         [("D5", 2), ("U7", 6)])
+
+
 class AltiumInversionBubbleTests(unittest.TestCase):
     @staticmethod
     def _page(bubble, clearance=0.0):

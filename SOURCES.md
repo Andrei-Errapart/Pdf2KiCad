@@ -51,8 +51,10 @@ Everything not attributed below is invented:
   overview page), "pdf2kicad: keep a repeated designator on the part
   with pins" (J1, J2 and J3 on the overview, power-diagram and B2B
   connectors pages), "pdf2kicad: keep a multi-unit part's designator
-  from a pinless box" (U1) and "pdf_dump: keep the pins of not-fitted
-  Altium parts with a rectangle body" (J3, J4, U4 and U6); beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
+  from a pinless box" (U1), "pdf_dump: keep the pins of not-fitted
+  Altium parts with a rectangle body" (J3, J4, U4 and U6) and "pdf2kicad:
+  take Altium designators off the prefix list" (JB1, LOGO1 and RoHS1);
+  beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
   -0v8, -gvs, -12r, -1ul, -7tl, -9i6 and -xhf; the drawing counts quoted
   in `README.md`.
 
@@ -65,8 +67,10 @@ Everything not attributed below is invented:
   downloaded on 2026-11-29.
 - Used in: the commits "pdf2kicad: keep a multi-unit part's designator
   from a pinless box" (U1), "pdf_dump: keep the pins of not-fitted
-  Altium parts with a rectangle body" (J3 and U8) and "pdf_dump: read
-  Altium bodies drawn as one closed path" (the power page); beads Pdf2KiCad-90z and -01x (the not-fitted
+  Altium parts with a rectangle body" (J3 and U8), "pdf_dump: read
+  Altium bodies drawn as one closed path" (the power page) and
+  "pdf2kicad: take Altium designators off the prefix list" (JB1 and
+  LOGO1); beads Pdf2KiCad-90z and -01x (the not-fitted
   R23/R24 on page 9), -9i6 (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
   -1ul and -7tl.
 
@@ -110,8 +114,9 @@ Everything not attributed below is invented:
   values, never pin names" (B12, JP3 and pin labels read as designators),
   "pdf2kicad: keep Altium pin names inside a body from becoming
   designators" (the display module JP3, its pin labels, D2 and R4),
-  "pdf_dump: read Altium bodies drawn as one closed path" (11 resistors)
-  and "pdf2kicad: keep pins that start inside an Altium symbol's outline"
-  (D1 and D2);
+  "pdf_dump: read Altium bodies drawn as one closed path" (11 resistors),
+  "pdf2kicad: keep pins that start inside an Altium symbol's outline"
+  (D1 and D2) and "pdf2kicad: take Altium designators off the prefix
+  list" (USB1 and EPCU1);
   beads Pdf2KiCad-8k5, -2gk, -9i6, -ehx and -xyc; the drawing counts
   quoted in `README.md`.
