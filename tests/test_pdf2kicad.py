@@ -4892,6 +4892,40 @@ class AltiumDuplicateReferenceTests(unittest.TestCase):
         self.assertEqual(second["components"][1]["reference"], "L1")
         self.assertEqual(renamed, {"C5": 2})
 
+    def test_part_with_pins_keeps_designator_over_earlier_pinless_box(self):
+        # A block-diagram page draws J7 as a pinless box; the connector
+        # itself, with its pins, is drawn on a later page.
+        box = {"reference": "J7", "pins": []}
+        header = {"reference": "J7", "pins": [
+            {"number": "1", "hot": {"x": 40.0, "y": 60.0}},
+            {"number": "2", "hot": {"x": 40.0, "y": 62.54}},
+        ]}
+        renamed = pdf2kicad.rename_duplicate_references(
+            [{"components": [box]}, {"components": [header]}], {}
+        )
+        self.assertEqual(header["reference"], "J7")
+        self.assertNotIn("source_reference", header)
+        self.assertEqual(box["reference"], "J7_2")
+        self.assertEqual(box["source_reference"], "J7")
+        self.assertEqual(renamed, {"J7": 2})
+
+    def test_parts_with_pins_are_numbered_in_page_order(self):
+        # A pinless box on the first page ranks after both parts with
+        # pins, which keep their page order between themselves.
+        box = {"reference": "R18", "pins": []}
+        pin = {"number": "1", "hot": {"x": 30.0, "y": 50.0}}
+        first = {"reference": "R18", "pins": [pin]}
+        second = {"reference": "R18", "pins": [pin]}
+        renamed = pdf2kicad.rename_duplicate_references(
+            [{"components": [box]}, {"components": [first]},
+             {"components": [second]}], {}
+        )
+        self.assertEqual(
+            [first["reference"], second["reference"], box["reference"]],
+            ["R18", "R18_2", "R18_3"],
+        )
+        self.assertEqual(renamed, {"R18": 3})
+
     def test_multi_unit_members_keep_shared_reference(self):
         unit_a = {"reference": "U4", "unit": 1}
         unit_b = {"reference": "U4", "unit": 2}

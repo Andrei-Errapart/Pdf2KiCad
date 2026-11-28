@@ -4049,27 +4049,38 @@ def rename_duplicate_references(
     logical designator on several pages; KiCad would fold those symbols into
     one component and corrupt the netlist.  Members of a detected multi-unit
     group intentionally share their reference and are left alone.
+
+    Parts with pins are numbered before pinless ones, each in page order,
+    so a pinless box that prints a part's designator, such as a block on an
+    overview page, takes the suffix and the part keeps the designator.
     """
     multi_unit_members = {
         id(component)
         for members in multi_unit_groups.values()
         for component in members
     }
+    components = [
+        component
+        for semantic in semantics
+        for component in semantic["components"]
+    ]
+    # A stable sort: page order holds among parts with pins and among
+    # pinless ones.
+    components.sort(key=lambda component: not component.get("pins"))
     seen: dict[str, int] = {}
     renamed: dict[str, int] = {}
-    for semantic in semantics:
-        for component in semantic["components"]:
-            if id(component) in multi_unit_members:
-                continue
-            reference = component.get("reference")
-            if not reference:
-                continue
-            occurrence = seen.get(reference, 0) + 1
-            seen[reference] = occurrence
-            if occurrence > 1:
-                component["source_reference"] = reference
-                component["reference"] = f"{reference}_{occurrence}"
-                renamed[reference] = renamed.get(reference, 1) + 1
+    for component in components:
+        if id(component) in multi_unit_members:
+            continue
+        reference = component.get("reference")
+        if not reference:
+            continue
+        occurrence = seen.get(reference, 0) + 1
+        seen[reference] = occurrence
+        if occurrence > 1:
+            component["source_reference"] = reference
+            component["reference"] = f"{reference}_{occurrence}"
+            renamed[reference] = renamed.get(reference, 1) + 1
     return renamed
 
 

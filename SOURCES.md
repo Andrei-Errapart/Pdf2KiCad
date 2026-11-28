@@ -46,10 +46,12 @@ Everything not attributed below is invented:
   box from taking a neighbour's designator" (the overview and
   power-diagram pages), "pdf2kicad: take rotated Altium header values,
   never pin names" (the oscillator U3), "pdf2kicad: take a value whose
-  text box grazes the body's bottom edge" (U3 to U7) and "pdf2kicad: take
+  text box grazes the body's bottom edge" (U3 to U7), "pdf2kicad: take
   Altium ordering codes, Consolas values and P headers" (U2 and the
-  overview page); beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf, -0v8 and
-  -gvs; the drawing counts quoted in `README.md`.
+  overview page) and "pdf2kicad: keep a repeated designator on the part
+  with pins" (J1, J2 and J3 on the overview, power-diagram and B2B
+  connectors pages); beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf, -0v8,
+  -gvs and -12r; the drawing counts quoted in `README.md`.
 
 ### TE0725 FPGA module, Trenz Electronic
 
