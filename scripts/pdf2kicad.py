@@ -2305,6 +2305,7 @@ def assign_values(
     wires = (page.get("decoded") or {}).get("wires", [])
     reference_re = pdf_dump.reference_re(page.get("flavor"))
     labels_wire: dict[int, bool] = {}
+    pin_names: dict[int, bool] = {}
     aligned_pair_scores = []
     body_pair_scores = []
     for component_index, component in enumerate(components):
@@ -2366,6 +2367,23 @@ def assign_values(
                 (text_bbox["x0"] + text_bbox["x1"]) / 2,
                 (text_bbox["y0"] + text_bbox["y1"]) / 2,
             )
+            if page.get("flavor") == "altium":
+                # Altium prints parameters navy and pin names black, often
+                # in the same Times New Roman, inside the body.  Once the
+                # parameters are recolored black, a text inside a body
+                # that was not navy is a pin name, never a value.
+                if text_index not in pin_names:
+                    pin_names[text_index] = (
+                        text.get("source_color")
+                        != pdf_dump.ALTIUM_TEXT_COLOR
+                        and any(
+                            other.get("bbox")
+                            and _point_in_bbox(text_center, other["bbox"])
+                            for other in components
+                        )
+                    )
+                if pin_names[text_index]:
+                    continue
             dx = text_center[0] - reference_center[0]
             dy = text_center[1] - reference_center[1]
             if reference_angle == 0:
@@ -2391,6 +2409,17 @@ def assign_values(
                     max(4.5, size * 4.0)
                     if passive_prefix
                     else max(2.0, size * 1.8)
+                )
+                and not (
+                    # An Altium part's value shares a row or a column
+                    # with its designator; a text diagonal to it is
+                    # another part's.
+                    page.get("flavor") == "altium"
+                    and not passive_prefix
+                    and min(reference_bbox["x1"], text_bbox["x1"])
+                    <= max(reference_bbox["x0"], text_bbox["x0"])
+                    and min(reference_bbox["y1"], text_bbox["y1"])
+                    <= max(reference_bbox["y0"], text_bbox["y0"])
                 )
             ):
                 # Capture centers or aligns reference/value text along the
@@ -2512,6 +2541,36 @@ def assign_values(
                             + min(
                                 left_alignment,
                                 center_alignment,
+                            ) * 0.1,
+                            component_index,
+                            text_index,
+                            key,
+                        )
+                    )
+                if (
+                    page.get("flavor") == "altium"
+                    and value_angle == 90
+                    and not (
+                        component_bbox["x0"]
+                        <= text_center[0]
+                        <= component_bbox["x1"]
+                    )
+                    and horizontal_gap <= max(1.5, size * 1.4)
+                    and component_bbox["y0"]
+                    <= text_center[1]
+                    <= component_bbox["y1"]
+                ):
+                    # Altium prints a header's value rotated, along the
+                    # side of the body.
+                    body_pair_scores.append(
+                        (
+                            horizontal_gap
+                            + abs(
+                                text_center[1]
+                                - (
+                                    component_bbox["y0"]
+                                    + component_bbox["y1"]
+                                ) / 2
                             ) * 0.1,
                             component_index,
                             text_index,

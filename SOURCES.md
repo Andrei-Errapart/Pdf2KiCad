@@ -42,10 +42,11 @@ Everything not attributed below is invented:
 - Used in: the `tests/test_pdf2kicad.py` fixtures whose comments name
   TE0725LP (the V_P/V_N label stack, the GND bars on U2 A0–A2, the U1 pin P4
   grid-midpoint snap) and the PDF/A palette tests; the commits "pdf2kicad:
-  recover Altium PDFs re-encoded to PDF/A" and "pdf2kicad: keep a pinless
+  recover Altium PDFs re-encoded to PDF/A", "pdf2kicad: keep a pinless
   box from taking a neighbour's designator" (the overview and
-  power-diagram pages); beads Pdf2KiCad-q7x, -3rk, -hec, -01x and -cnf;
-  the drawing counts quoted in `README.md`.
+  power-diagram pages) and "pdf2kicad: take rotated Altium header values,
+  never pin names" (the oscillator U3); beads Pdf2KiCad-q7x, -3rk, -hec,
+  -01x, -cnf, -0v8 and -gvs; the drawing counts quoted in `README.md`.
 
 ### TE0725 FPGA module, Trenz Electronic
 
@@ -62,9 +63,11 @@ Everything not attributed below is invented:
   `09117c1a0ed8dcabf0b17a1ba6e48c9568a6d7e8`, SHA-256
   `865d54528686365fcf76291796ba599464dcb8f6431815bac40b5608878a3a9f`.
 - Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to
-  PDF/A" and "pdf_dump: read pin numbers printed inside the body on the
-  pin's row" (headers P1, P2 and P3); bead Pdf2KiCad-4ic (dual-row header
-  numbering); the drawing counts quoted in `README.md`.
+  PDF/A", "pdf_dump: read pin numbers printed inside the body on the
+  pin's row" (headers P1, P2 and P3) and "pdf2kicad: take rotated Altium
+  header values, never pin names" (U1, U2, U3 and J1); beads
+  Pdf2KiCad-4ic (dual-row header numbering) and -gvs; the drawing counts
+  quoted in `README.md`.
 
 ### ESP32-C3 0.42" OLED board, 01Space
 
@@ -84,5 +87,7 @@ Everything not attributed below is invented:
   `4abb5b316d6282475c3d2213472d152d853d1ebe`, SHA-256
   `b9c3eab4e10bbf386855f358b2fa5ed137b8896fa8153f56c5c5375dc1d73317`.
 - Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to
-  PDF/A" and "pdf_dump: read pin numbers printed inside the body on the
-  pin's row" (header JP1); the drawing counts quoted in `README.md`.
+  PDF/A", "pdf_dump: read pin numbers printed inside the body on the
+  pin's row" (header JP1) and "pdf2kicad: take rotated Altium header
+  values, never pin names" (B12, JP3 and pin labels read as designators);
+  bead Pdf2KiCad-8k5; the drawing counts quoted in `README.md`.

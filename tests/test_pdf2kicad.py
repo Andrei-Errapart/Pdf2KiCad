@@ -3951,11 +3951,9 @@ class AltiumValueTests(unittest.TestCase):
         pdf2kicad.assign_values(page, [component], consumed)
         self.assertEqual(component["value"], "4R7")
 
-    # Pdf2KiCad-i79: the value falls back to the designator prefix.
-    @unittest.expectedFailure
     def test_rotated_value_beside_a_header_is_its_value(self):
-        # The value printed along the header's left edge is missed, and
-        # the header's value comes out as "J".
+        # The value printed along the header's left edge was missed, and
+        # the header's value came out as "J" (Pdf2KiCad-i79).
         lines, rectangles, texts = altium_header("J2", "Header 1x5")
         semantic = decode_altium_page(altium_page(
             lines=lines, rectangles=rectangles, texts=texts
@@ -3963,6 +3961,187 @@ class AltiumValueTests(unittest.TestCase):
         self.assertEqual(
             [(c["reference"], c["value"]) for c in semantic["components"]],
             [("J2", "Header 1x5")],
+        )
+        self.assertIn(
+            pdf2kicad._text_key(texts[-1]), semantic["consumed_texts"]
+        )
+
+    @staticmethod
+    def _boxed_part(reference, left, right, bottom=(), x0=100.0, y0=60.0,
+                    width=15.0, height=10.0):
+        # A boxed part as Altium draws it: the designator above the body's
+        # top-left corner, pins 2.54 mm apart, numbers above the pin
+        # stubs, and pin names inside the body in black Times New Roman.
+        # ``left`` and ``right`` list (number, name) from the top row
+        # down, None for an empty row, ``bottom`` from left to right; no
+        # value is printed.
+        x1, y1 = x0 + width, y0 + height
+        lines = body_fill_lines(x0, y0, x1, y1)
+        rectangles = [{"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                       "color": "#800000", "fill": None, "width": 0.042}]
+        texts = [altium_text(reference, x0, y0 - 2.3, x0 + 3.0, y0,
+                             "#000080")]
+        for side, pins in (("left", left), ("right", right)):
+            for index, pin in enumerate(pins):
+                if pin is None:
+                    continue
+                number, name = pin
+                row = y0 + 2.54 * (index + 1)
+                if side == "left":
+                    lines.append(altium_line("#000000", x0 - 5.1, row,
+                                             x0, row))
+                    texts.append(altium_text(number, x0 - 3.0, row - 2.3,
+                                             x0 - 1.7, row, "#000000",
+                                             font="Arial"))
+                    texts.append(altium_text(name, x0 + 1.0, row - 1.0,
+                                             x0 + 1.0 + 1.2 * len(name),
+                                             row + 1.0, "#000000",
+                                             size=2.0))
+                else:
+                    lines.append(altium_line("#000000", x1, row,
+                                             x1 + 5.1, row))
+                    texts.append(altium_text(number, x1 + 1.7, row - 2.3,
+                                             x1 + 3.0, row, "#000000",
+                                             font="Arial"))
+                    texts.append(altium_text(name,
+                                             x1 - 1.0 - 1.2 * len(name),
+                                             row - 1.0, x1 - 1.0,
+                                             row + 1.0, "#000000",
+                                             size=2.0))
+        for index, (number, name) in enumerate(bottom):
+            column = x0 + 2.54 * (index + 2)
+            lines.append(altium_line("#000000", column, y1,
+                                     column, y1 + 5.1))
+            texts.append(altium_text(number, column - 2.3, y1 + 1.7,
+                                     column, y1 + 3.0, "#000000",
+                                     font="Arial", angle=90.0))
+            texts.append(altium_text(name, column - 1.0,
+                                     y1 - 1.0 - 1.2 * len(name),
+                                     column + 1.0, y1 - 1.0, "#000000",
+                                     size=2.0, angle=90.0))
+        return altium_page(lines=lines, rectangles=rectangles, texts=texts)
+
+    def test_pin_name_below_the_designator_is_not_a_value(self):
+        # An oscillator whose value is not printed: the name of its top
+        # left pin sits below the designator, aligned with it, and was
+        # taken as the value (Pdf2KiCad-i79).  Altium prints pin names
+        # black, in the Times New Roman of the parameters it prints navy
+        # and the normalization recolors black, but inside the body.
+        page = self._boxed_part(
+            "Y4",
+            left=[("1", "CLK"), ("2", "GND")],
+            right=[("4", "VDD"), ("3", "EN")],
+        )
+        semantic = decode_altium_page(page)
+        self.assertEqual(
+            [(c["reference"], c["value"]) for c in semantic["components"]],
+            [("Y4", "Y")],
+        )
+        clk = next(t for t in page["texts"] if t["text"] == "CLK")
+        self.assertNotIn(pdf2kicad._text_key(clk), semantic["consumed_texts"])
+
+    def test_pin_name_is_not_the_value_of_a_neighbouring_part(self):
+        # A capacitor whose value is not read sits beside a part's body;
+        # the pin name inside that body is no value of either part.
+        part_reference = altium_text("U9", 100.0, 57.7, 103.0, 60.0,
+                                     "#000000")
+        cap_reference = altium_text("C3", 95.5, 60.0, 97.5, 62.28,
+                                    "#000000")
+        pin_name = altium_text("VIN", 101.0, 61.5, 104.6, 63.5, "#000000",
+                               size=2.0)
+        page = altium_page(texts=[part_reference, cap_reference, pin_name])
+        components = [
+            {
+                "reference": "U9",
+                "reference_text": part_reference,
+                "bbox": {"x0": 100.0, "y0": 60.0, "x1": 115.0, "y1": 70.0},
+                "pins": [],
+            },
+            {
+                "reference": "C3",
+                "reference_text": cap_reference,
+                "bbox": {"x0": 93.0, "y0": 63.0, "x1": 95.0, "y1": 66.0},
+                "pins": [],
+            },
+        ]
+        consumed = set()
+        pdf2kicad.assign_values(page, components, consumed)
+        self.assertEqual([c["value"] for c in components], ["U", "C"])
+        self.assertEqual(consumed, set())
+
+    def test_navy_text_inside_a_body_is_still_a_value(self):
+        # Only a text printed black inside a body is a pin name; one
+        # printed navy is a parameter wherever it was moved to.
+        reference = altium_text("U9", 100.0, 57.7, 103.0, 60.0, "#000000")
+        for source_color, value in (("#000080", "MOD-7"), (None, "U")):
+            text = {**altium_text("MOD-7", 101.0, 60.5, 108.0, 62.78,
+                                  "#000000"),
+                    "source_color": source_color}
+            component = {
+                "reference": "U9",
+                "reference_text": reference,
+                "bbox": {"x0": 100.0, "y0": 60.0, "x1": 115.0, "y1": 70.0},
+                "pins": [],
+            }
+            pdf2kicad.assign_values(
+                altium_page(texts=[reference, text]), [component], set()
+            )
+            self.assertEqual(component["value"], value, source_color)
+
+    def test_value_diagonal_to_a_designator_is_not_aligned_with_it(self):
+        # A bead's part number is printed under its designator.  Up and
+        # to the left of the designator of a part whose value is not
+        # read, it is no value of that part, which must not take it from
+        # the bead now that its pin names no longer stand in for a value.
+        bead_reference = altium_text("L5", 30.0, 40.0, 32.5, 42.28,
+                                     "#000000")
+        bead_value = altium_text("FBX0402K601", 30.0, 42.3, 48.0, 44.58,
+                                 "#000000")
+        part_reference = altium_text("U8", 49.2, 45.4, 52.0, 47.68,
+                                     "#000000")
+        page = altium_page(texts=[bead_reference, bead_value,
+                                  part_reference])
+        components = [
+            {
+                "reference": "L5",
+                "reference_text": bead_reference,
+                "bbox": {"x0": 27.5, "y0": 40.0, "x1": 30.0, "y1": 48.0},
+                "pins": [],
+            },
+            {
+                "reference": "U8",
+                "reference_text": part_reference,
+                "bbox": {"x0": 49.2, "y0": 47.7, "x1": 67.0, "y1": 57.9},
+                "pins": [],
+            },
+        ]
+        pdf2kicad.assign_values(page, components, set())
+        self.assertEqual(
+            [c["value"] for c in components], ["FBX0402K601", "U"]
+        )
+
+    def test_part_without_a_printed_value_takes_its_designator_prefix(self):
+        # A regulator whose value is not printed comes out as "U"
+        # (Pdf2KiCad-i79), and rightly so: as everywhere in the converter,
+        # a part without a printed value takes its designator prefix, the
+        # generic value of a KiCad library symbol.  No pin name, not even
+        # the rotated one of the bottom pin, stands in for it.
+        page = self._boxed_part(
+            "U7",
+            left=[None, ("1", "VIN"), ("2", "EN")],
+            right=[None, ("3", "VOUT"), ("4", "NC")],
+            bottom=[("5", "GND")],
+            y0=55.0,
+            height=12.5,
+        )
+        semantic = decode_altium_page(page)
+        self.assertEqual(
+            [(c["reference"], c["value"]) for c in semantic["components"]],
+            [("U7", "U")],
+        )
+        self.assertEqual(
+            sorted(p["number"] for p in semantic["components"][0]["pins"]),
+            ["1", "2", "3", "4", "5"],
         )
 
 
