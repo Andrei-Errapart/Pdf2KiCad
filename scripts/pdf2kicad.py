@@ -3619,6 +3619,16 @@ def _power_glyph_at(records: list, group: list[int], hot) -> list[int]:
     ]
 
 
+# Which side of its box the baseline of a text at each angle is: the index of
+# the coordinate across the text, and the key of that side.
+ALTIUM_LABEL_BASELINES = {
+    0: (1, "y1"),
+    90: (0, "x1"),
+    180: (1, "y0"),
+    270: (0, "x0"),
+}
+
+
 def decode_net_labels_altium(
     page: dict, wires: list[dict], consumed_texts: set[tuple]
 ) -> list[dict]:
@@ -3650,14 +3660,23 @@ def decode_net_labels_altium(
             (bbox["x1"], (bbox["y0"] + bbox["y1"]) / 2),
         ]
         hit = None
-        if int(round(text.get("angle", 0))) % 360 == 0:
+        angle = int(round(text.get("angle", 0))) % 360
+        if angle in ALTIUM_LABEL_BASELINES:
             # The label is anchored on its baseline: in a 2.54 mm stack the
             # top edge can graze the wire above closer than the baseline
             # touches its own.
+            axis, side = ALTIUM_LABEL_BASELINES[angle]
             baseline_points = [
-                point for point in probe_points if point[1] == bbox["y1"]
+                point for point in probe_points if point[axis] == bbox[side]
             ]
-            hit = _nearest_wire_point(baseline_points, wires, max_distance)
+            # A rotated label can also hang on its wire by its end or its far
+            # side; the next wire may then pass within reach of its baseline.
+            # Only a wire within half of it lies on the baseline.
+            hit = _nearest_wire_point(
+                baseline_points,
+                wires,
+                max_distance if angle == 0 else max_distance / 2,
+            )
         if not hit:
             hit = _nearest_wire_point(probe_points, wires, max_distance)
         if not hit:

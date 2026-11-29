@@ -5406,6 +5406,156 @@ class AltiumNetLabelTests(unittest.TestCase):
         labels = pdf2kicad.decode_net_labels_altium(page, wires, set())
         self.assertEqual([label["point"][1] for label in labels], [142.95])
 
+    # Wires printed side by side, and the side of its wire that a label at
+    # each angle reads on: 90 degrees on the left, 180 below, 270 on the
+    # right.
+    ROWS = (40.0, 42.54, 45.08)
+    READS_ON = {90: -1, 180: 1, 270: 1}
+
+    def rotated_label(self, name, angle, baseline, height, scale,
+                      start=35.0):
+        """A label whose box, 7 mm long, is ``height`` high."""
+        far = baseline + height * self.READS_ON[angle]
+        across, along = sorted((baseline, far)), (start, start + 7.0)
+        if angle == 180:
+            x, x1, y, y1 = *along, *across
+        else:
+            x, x1, y, y1 = *across, *along
+        return altium_text(name, x * scale, y * scale, x1 * scale, y1 * scale,
+                           "#800000", size=2.28 * scale, angle=angle)
+
+    def wire_along(self, angle, at, scale, start=30.0, end=60.0):
+        at, start, end = at * scale, start * scale, end * scale
+        if angle == 180:
+            return wire(start, at, end, at)
+        return wire(at, start, at, end)
+
+    def labels_at(self, angle, texts, wires, scale):
+        """The place across the texts' direction of each label found."""
+        consumed = set()
+        labels = pdf2kicad.decode_net_labels_altium(
+            altium_page(texts=texts), wires, consumed
+        )
+        self.assertEqual(len(consumed), len(texts))
+        axis = 1 if angle == 180 else 0
+        return {label["name"]: round(label["point"][axis] / scale, 2)
+                for label in labels}
+
+    def test_rotated_labels_side_by_side_take_the_wires_at_their_baselines(
+            self):
+        # Each far side is 0.02 mm from the next wire, the baseline 0.06 mm
+        # from the label's own.
+        names = ("SLOT_A", "SLOT_B", "SLOT_C")
+        for angle, away in self.READS_ON.items():
+            for scale in (1.0, 0.78, 0.6):
+                with self.subTest(angle=angle, scale=scale):
+                    texts = [
+                        self.rotated_label(
+                            name, angle, at + 0.06 * away, 2.46, scale,
+                        )
+                        for name, at in zip(names, self.ROWS)
+                    ]
+                    wires = [self.wire_along(angle, at, scale)
+                             for at in self.ROWS]
+                    self.assertEqual(
+                        self.labels_at(angle, texts, wires, scale),
+                        dict(zip(names, self.ROWS)),
+                    )
+
+    def test_rotated_label_beside_a_wire_that_turns_off_at_its_far_corner(
+            self):
+        # The next wire ends level with the label's end and turns away; only
+        # the far corner touches it.
+        for angle, away in self.READS_ON.items():
+            for scale in (1.0, 0.78, 0.6):
+                with self.subTest(angle=angle, scale=scale):
+                    own, turning = 40.0, 40.0 + 2.54 * away
+                    text = self.rotated_label(
+                        "SLOT_A", angle, own + 0.1 * away, 2.7, scale,
+                        start=35.02,
+                    )
+                    corner, beyond = turning * scale, (own + 9 * away) * scale
+                    turn = 35.0 * scale
+                    wires = [
+                        self.wire_along(angle, own, scale),
+                        (wire(turn, corner, turn, beyond) if angle == 180
+                         else wire(corner, turn, beyond, turn)),
+                        self.wire_along(angle, turning, scale, start=20.0,
+                                        end=35.0),
+                    ]
+                    self.assertEqual(
+                        self.labels_at(angle, [text], wires, scale),
+                        {"SLOT_A": own},
+                    )
+
+    def test_rotated_label_is_found_by_its_far_side(self):
+        # No wire at its baseline; the next one runs 1 mm past it.
+        for angle, away in self.READS_ON.items():
+            for scale in (1.0, 0.78, 0.6):
+                for neighbours in ((), (40.0 - 3.6 * away,)):
+                    with self.subTest(angle=angle, scale=scale,
+                                      neighbours=neighbours):
+                        text = self.rotated_label(
+                            "SLOT_A", angle, 40.0 - 2.6 * away, 2.5, scale,
+                        )
+                        wires = [self.wire_along(angle, at, scale)
+                                 for at in (*neighbours, 40.0)]
+                        self.assertEqual(
+                            self.labels_at(angle, [text], wires, scale),
+                            {"SLOT_A": 40.0},
+                        )
+
+    def test_rotated_label_is_found_by_its_end(self):
+        # Centred on the end of its wire, with both long sides half its height
+        # away.  The next wire runs past it, 1.04 mm from its baseline or its
+        # far side.
+        for angle, away in self.READS_ON.items():
+            for scale in (1.0, 0.78, 0.6):
+                for neighbours in ((), (37.46,), (42.54,)):
+                    with self.subTest(angle=angle, scale=scale,
+                                      neighbours=neighbours):
+                        text = self.rotated_label(
+                            "SLOT_A", angle, 40.0 - 1.5 * away, 3.0, scale,
+                        )
+                        wires = [self.wire_along(angle, at, scale)
+                                 for at in neighbours]
+                        wires.append(self.wire_along(angle, 40.0, scale,
+                                                     start=42.1))
+                        self.assertEqual(
+                            self.labels_at(angle, [text], wires, scale),
+                            {"SLOT_A": 40.0},
+                        )
+
+    def test_baseline_side_is_the_one_the_pdf_text_stands_on(self):
+        # The text is inserted at its baseline, whatever its angle.
+        mm = 72 / 25.4
+        doc = fitz.open()
+        for angle in self.READS_ON:
+            page = doc.new_page()
+            page.insert_text((80 * mm, 90 * mm), "SLOT_A", fontname="tiro",
+                             fontsize=2.28 * mm, rotate=angle)
+            (text,) = pdf_dump.extract_texts(page, raw=False)
+            text["color"] = "#800000"
+            with self.subTest(angle=angle):
+                self.assertEqual(text["angle"], angle)
+                inserted, sides = (
+                    (90.0, (text["y"], text["y1"])) if angle == 180
+                    else (80.0, (text["x"], text["x1"]))
+                )
+                baseline, far = sorted(
+                    sides, key=lambda side: abs(side - inserted)
+                )
+                outwards = 1 if baseline > far else -1
+                own = round(baseline + 0.06 * outwards, 2)
+                wires = [
+                    self.wire_along(angle, at, 1.0, start=70.0, end=110.0)
+                    for at in (far - 0.02 * outwards, own)
+                ]
+                self.assertEqual(
+                    self.labels_at(angle, [text], wires, 1.0),
+                    {"SLOT_A": own},
+                )
+
 
 class AltiumPowerPortTests(unittest.TestCase):
     def test_ground_bar_glyph(self):

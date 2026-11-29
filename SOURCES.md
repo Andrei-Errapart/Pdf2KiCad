@@ -65,7 +65,7 @@ Everything not attributed below is invented:
   "pdf2kicad: keep passives connected with --kicad-rcl" (PROG_B) and
   "pdf2kicad: keep the scale of Altium sheets on every paper";
   beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
-  -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz, -5bh, -zqh and -zau;
+  -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz, -5bh, -zqh, -zau and -t05;
   the design document `doc/specs/2026-11-29-altium-print-scale-design.md`;
   the drawing counts quoted in `README.md`.
 
@@ -119,7 +119,9 @@ Everything not attributed below is invented:
   drawing colors.
 - Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to
   PDF/A", "pdf_dump: recognize Altium PDFs without metadata by their
-  colors" and "pdf2kicad: keep passives connected with --kicad-rcl";
+  colors", "pdf2kicad: keep passives connected with --kicad-rcl" and
+  "pdf2kicad: take the wire at the baseline of rotated Altium net labels"
+  (IO18 and IO19);
   beads Pdf2KiCad-4ba, -0yo, -vqz, -9dt and -9vk; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts
   quoted in `README.md`.
