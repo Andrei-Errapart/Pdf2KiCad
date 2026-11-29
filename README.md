@@ -152,12 +152,11 @@ sheet is enlarged by the factor with which Capture prints that sheet size on
 A4; an Altium sheet keeps its printed size on every paper, so `--paper` only
 chooses the sheet it is placed on. The output directory contains a root
 `.kicad_sch`, one child schematic per PDF page, and a `.kicad_pro` file. When
-the PDF contains a worksheet, the output also contains a project-local `.kicad_wks`; PDFs without
-a detected worksheet continue to use KiCad's configured drawing sheet. Child
-sheet filenames use
-the source page number and a reconstructed, sanitized page heading, matching
-the `dsn2kicad.hs` convention (for example,
-`03_Power_Sequencing.kicad_sch`). An object-free first page is
+the PDF contains a worksheet, the output also contains a project-local
+`.kicad_wks`; PDFs without a detected worksheet continue to use KiCad's
+configured drawing sheet. Child sheet filenames use the source page number and
+a reconstructed, sanitized page heading, matching the `dsn2kicad.hs` convention
+(for example, `03_Power_Sequencing.kicad_sch`). An object-free first page is
 named `01_NOTE.kicad_sch`.
 
 The converter refuses input it cannot do anything useful with, printing a
