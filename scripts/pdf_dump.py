@@ -1905,14 +1905,24 @@ def _is_axis_aligned(line: dict) -> bool:
 
 
 def _altium_titleblock_bbox(page_data: dict) -> dict:
-    """The bottom-right sheet-template region holding title/date/page texts."""
+    """The bottom-right sheet-template region holding title/date/page texts.
+
+    A rescaled sheet's own paper, around its border, need not be the page it
+    was printed on.
+    """
+    left = top = 0.0
     width = page_data.get("width") or 0.0
     height = page_data.get("height") or 0.0
+    border = page_data.get("sheet_border")
+    if border:
+        width, height = PAPER_SIZES[altium_sheet_paper(border)]
+        left = (border["x0"] + border["x1"] - width) / 2
+        top = (border["y0"] + border["y1"] - height) / 2
     return {
-        "x0": width * 0.60,
-        "y0": height * 0.84,
-        "x1": width,
-        "y1": height,
+        "x0": left + width * 0.60,
+        "y0": top + height * 0.84,
+        "x1": left + width,
+        "y1": top + height,
     }
 
 
@@ -2002,13 +2012,16 @@ def _snap(value: float) -> float:
 ALTIUM_MERGE_MM = 0.02
 
 
-def _snap_axis(values) -> dict[float, float]:
+def _snap_axis(
+    values, step: float = ALTIUM_SNAP_MM, phase: float = 0.0
+) -> dict[float, float]:
     """Grid-snap values, sending each run of near-equal values to one point."""
     mapping = {}
     cluster = []
 
     def flush():
-        snapped = _snap(sum(cluster) / len(cluster))
+        steps = round((sum(cluster) / len(cluster) - phase) / step)
+        snapped = round(phase + steps * step, 3)
         for value in cluster:
             mapping[value] = snapped
 
@@ -2462,6 +2475,75 @@ def estimate_print_scale(
     return PrintScale(scale, outer)
 
 
+PAPER_SIZES = {
+    "A0": (1189.0, 841.0),
+    "A1": (841.0, 594.0),
+    "A2": (594.0, 420.0),
+    "A3": (420.0, 297.0),
+    "A4": (297.0, 210.0),
+}
+
+
+def altium_sheet_paper(border: dict) -> str:
+    """The smallest paper for a sheet with this outer border, at full size.
+
+    The border may exceed it by 10 mm either way: the drawing area, inside
+    the inner border, then still fits.
+    """
+    width = border["x1"] - border["x0"]
+    height = border["y1"] - border["y0"]
+    return min(
+        (
+            paper
+            for paper, (paper_width, paper_height) in PAPER_SIZES.items()
+            if width <= paper_width + 10.0 and height <= paper_height + 10.0
+        ),
+        key=lambda paper: PAPER_SIZES[paper],
+        default="A0",
+    )
+
+
+def rescale_altium_page(page_data: dict, printed: PrintScale) -> None:
+    """Enlarge a page that was printed scaled down to its full size.
+
+    ``page_data`` is the page as extracted.  Nothing is moved, so the page
+    grows with the sheet.  The results are rounded as extraction rounds:
+    wires are when they are decoded, and pins that were not would end beside
+    them.
+    """
+    scale = printed.scale
+    page_data["print_scale"] = scale
+    if scale == 1.0:
+        return
+
+    def enlarge(record, *keys, digits=3):
+        for key in keys:
+            # A width can be missing.
+            if record.get(key):
+                record[key] = round(record[key] / scale, digits)
+
+    enlarge(page_data, "width", "height")
+    for kind in ("lines", "curves", "rectangles", "texts",
+                 "component_markers"):
+        for primitive in page_data.get(kind, []):
+            enlarge(primitive, "x", "y", "x0", "y0", "x1", "y1", "x2", "y2",
+                    "width")
+            enlarge(primitive, "size", digits=2)
+            for key in ("points", "control_points"):
+                if key in primitive:
+                    primitive[key] = [
+                        [round(x / scale, 3), round(y / scale, 3)]
+                        for x, y in primitive[key]
+                    ]
+    if printed.border:
+        page_data["sheet_border"] = {
+            key: round(value / scale, 3)
+            for key, value in zip(("x0", "y0", "x1", "y1"), printed.border)
+        }
+    if printed.phase:
+        page_data["grid_phase"] = printed.phase
+
+
 def normalize_altium_page(page_data: dict) -> None:
     """Recolor Altium drawing conventions into the OrCAD decode language.
 
@@ -2471,7 +2553,9 @@ def normalize_altium_page(page_data: dict) -> None:
     "source_color" so residual graphics can still be emitted faithfully.
     Stroke coordinates are snapped to a 0.05 mm grid: llPDFLib emits
     sub-hundredth float noise that would otherwise separate a pin end from
-    its wire after rounding.
+    its wire after rounding.  The noise of a small print grows with the
+    rescaling, so where the phase of a rescaled page's wire grid is known
+    they are snapped to Altium's drawing unit in that phase.
     """
     lines = page_data["lines"]
     curves = page_data["curves"]
@@ -2483,18 +2567,23 @@ def normalize_altium_page(page_data: dict) -> None:
             if primitive.get(key):
                 primitive[key] = _snap_altium_color(primitive[key])
 
+    step, phases = ALTIUM_SNAP_MM, (0.0, 0.0)
+    if page_data.get("grid_phase"):
+        step, phases = ALTIUM_UNIT_MM, page_data["grid_phase"]
     axes = (
-        (("x1", "x2"), ("x0", "x1")),
-        (("y1", "y2"), ("y0", "y1")),
+        (("x1", "x2"), ("x0", "x1"), phases[0]),
+        (("y1", "y2"), ("y0", "y1"), phases[1]),
     )
-    for line_keys, rectangle_keys in axes:
+    for line_keys, rectangle_keys, phase in axes:
         mapping = _snap_axis(
             [line[key] for line in lines for key in line_keys]
             + [
                 rectangle[key]
                 for rectangle in rectangles
                 for key in rectangle_keys
-            ]
+            ],
+            step,
+            phase,
         )
         for line in lines:
             for key in line_keys:
@@ -3008,8 +3097,13 @@ def dump_page(
     decode: bool = False,
     flavor: str | None = None,
     drawings=None,
+    print_scale: float | None = None,
 ) -> dict:
-    """Extract all vector elements from a single page."""
+    """Extract all vector elements from a single page.
+
+    An Altium page that was printed scaled down is enlarged to full size,
+    unless ``raw``.  ``print_scale`` is the scale the user gave, if any.
+    """
     lines, curves, rectangles = extract_drawings(page, raw, drawings, flavor)
     markers = []
     texts = extract_texts(page, raw, markers)
@@ -3030,6 +3124,7 @@ def dump_page(
     if flavor == "altium" and markers:
         result["component_markers"] = markers
     if flavor == "altium" and not raw:
+        rescale_altium_page(result, estimate_print_scale(result, print_scale))
         normalize_altium_page(result)
     if decode:
         result["decoded"] = decode_page(result)

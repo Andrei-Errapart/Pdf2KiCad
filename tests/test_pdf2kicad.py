@@ -9007,6 +9007,588 @@ class AltiumPrintScaleTests(unittest.TestCase):
         self.assert_scale(page, 0.5)
 
 
+class AltiumRescaleTests(unittest.TestCase):
+    """Pages printed scaled down, brought back to their own size."""
+
+    @staticmethod
+    def full_size(value, digits=3):
+        return round(value / 0.733, digits)
+
+    def every_primitive(self):
+        """A page with every kind of primitive, as extracted."""
+        return altium_page(
+            lines=[
+                altium_line("#000080", 10.123, 20.457, 30.789, 40.012, 0.186),
+                altium_line(None, 11.1, 12.2, 13.3, 14.4, 0.021,
+                            fill="#ffffb0", dashed=True, closed=True),
+            ],
+            curves=[
+                {"points": [[50.001, 60.002], [51.503, 61.004],
+                            [53.005, 60.006]],
+                 "control_points": [[50.001, 60.002], [51.007, 61.508],
+                                    [52.009, 61.51], [53.005, 60.006]],
+                 "color": "#4b4b94", "fill": "#4b4b94", "width": 0.037},
+                {"points": [[70.123, 80.456], [71.234, 81.567]],
+                 "color": "#0000ff", "fill": None, "width": 0.186},
+            ],
+            rectangles=[{"x0": 90.001, "y0": 100.002, "x1": 110.003,
+                         "y1": 115.004, "color": "#800000",
+                         "fill": "#ffffb0", "width": 0.031}],
+            texts=[{**altium_text("R815", 120.1, 130.2, 124.3, 133.4,
+                                  "#000080", size=1.67, angle=90.0),
+                    "bold": False, "italic": False}],
+            component_markers=[{"text": "R815", "x": 120.01, "y": 130.02,
+                                "x1": 124.03, "y1": 133.04}],
+        )
+
+    def test_every_measure_is_divided_by_the_scale(self):
+        page = self.every_primitive()
+        expected = copy.deepcopy(page)
+        for records, keys in (
+            ([expected], ("width", "height")),
+            (expected["lines"], ("x1", "y1", "x2", "y2", "width")),
+            (expected["curves"], ("width",)),
+            (expected["rectangles"], ("x0", "y0", "x1", "y1", "width")),
+            (expected["texts"], ("x", "y", "x1", "y1")),
+            (expected["component_markers"], ("x", "y", "x1", "y1")),
+        ):
+            for record in records:
+                for key in keys:
+                    record[key] = self.full_size(record[key])
+        for curve in expected["curves"]:
+            for key in {"points", "control_points"} & curve.keys():
+                curve[key] = [[self.full_size(x), self.full_size(y)]
+                              for x, y in curve[key]]
+        expected["texts"][0]["size"] = self.full_size(1.67, 2)
+        pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(
+            0.733, (40.1234, 35.5678, 254.2345, 177.0987), (0.4, -0.2)
+        ))
+        self.assertEqual(page, {
+            **expected,
+            "print_scale": 0.733,
+            "sheet_border": {
+                "x0": self.full_size(40.1234), "y0": self.full_size(35.5678),
+                "x1": self.full_size(254.2345),
+                "y1": self.full_size(177.0987),
+            },
+            "grid_phase": (0.4, -0.2),
+        })
+        # The values above, worked out once by hand.
+        self.assertEqual(page["lines"][0]["x1"], 13.81)
+        self.assertEqual(page["lines"][0]["y1"], 27.909)
+        self.assertEqual(page["lines"][0]["width"], 0.254)
+        self.assertEqual(page["texts"][0]["size"], 2.28)
+
+    def test_widths_of_nothing_stay(self):
+        page = altium_page(
+            lines=[altium_line("#000080", 10.0, 10.0, 20.0, 10.0, width)
+                   for width in (0, 0.0, None)],
+            curves=[{"points": [[1.0, 2.0], [3.0, 4.0]], "width": 0}],
+            rectangles=[{"x0": 0, "y0": 0, "x1": 8.0, "y1": 6.0}],
+        )
+        bare = altium_line("#000080", 10.0, 30.0, 20.0, 30.0)
+        del bare["width"]
+        page["lines"].append(bare)
+        pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(0.5))
+        self.assertEqual(
+            page["lines"],
+            [altium_line("#000080", 20.0, 20.0, 40.0, 20.0, width)
+             for width in (0, 0.0, None)]
+            + [{"color": "#000080", "x1": 20.0, "y1": 60.0, "x2": 40.0,
+                "y2": 60.0}],
+        )
+        self.assertEqual(
+            page["curves"],
+            [{"points": [[2.0, 4.0], [6.0, 8.0]], "width": 0}],
+        )
+        self.assertEqual(
+            page["rectangles"],
+            [{"x0": 0, "y0": 0, "x1": 16.0, "y1": 12.0}],
+        )
+
+    def test_pages_without_primitives(self):
+        page = altium_page()
+        pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(0.5))
+        self.assertEqual(page, {**altium_page(width=594.0, height=420.0),
+                                "print_scale": 0.5})
+        pdf_dump.normalize_altium_page(page)
+        self.assertEqual(pdf_dump.decode_page(page)["components"], [])
+        page = {"width": 297.0, "height": 210.0}
+        pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(0.5))
+        self.assertEqual(
+            page, {"width": 594.0, "height": 420.0, "print_scale": 0.5}
+        )
+
+    def test_border_and_phase_are_given_if_found(self):
+        border = (10.0, 20.0, 60.0, 70.0)
+        found = {
+            "sheet_border": {"x0": 20.0, "y0": 40.0, "x1": 120.0,
+                             "y1": 140.0},
+            "grid_phase": (0.4, 0.0),
+        }
+        for printed, keys in (
+            (pdf_dump.PrintScale(0.5), ()),
+            (pdf_dump.PrintScale(0.5, border), ("sheet_border",)),
+            # Without a border a scale the user gave can still have a phase.
+            (pdf_dump.PrintScale(0.5, None, (0.4, 0.0)), ("grid_phase",)),
+            (pdf_dump.PrintScale(0.5, border, (0.4, 0.0)), tuple(found)),
+        ):
+            page = altium_page()
+            pdf_dump.rescale_altium_page(page, printed)
+            with self.subTest(keys=keys):
+                self.assertEqual(page, {
+                    **altium_page(width=594.0, height=420.0),
+                    "print_scale": 0.5,
+                    **{key: found[key] for key in keys},
+                })
+                pdf_dump.normalize_altium_page(page)
+
+    def test_full_size_page_stays_as_it_is(self):
+        for printed in (
+            pdf_dump.PrintScale(),
+            pdf_dump.PrintScale(1.0, (2.45, 8.48, 294.55, 201.52),
+                                (0.4, -0.2)),
+        ):
+            page = self.every_primitive()
+            pdf_dump.rescale_altium_page(page, printed)
+            with self.subTest(printed=printed):
+                self.assertEqual(
+                    page, {**self.every_primitive(), "print_scale": 1.0}
+                )
+
+    @staticmethod
+    def drawn_sheet(scale, left=0.0, top=0.0):
+        """An A4 sheet printed at ``scale`` on an A4 page, drawn in memory.
+
+        ``left`` and ``top`` are where its paper lies on the page.
+        """
+        mm = 72 / 25.4
+        page = fitz.open().new_page(width=297 * mm, height=210 * mm)
+
+        def at(x, y):
+            return fitz.Point((left + x * scale) * mm, (top + y * scale) * mm)
+
+        def finish(shape, width, color=None, fill=None):
+            shape.finish(color=color, fill=fill, closePath=False,
+                         width=width * scale * mm)
+
+        navy = (0, 0, 0.502)
+        shape = page.new_shape()
+        for inset in (0.0, 5.08):
+            shape.draw_rect(fitz.Rect(at(2.45 + inset, 8.48 + inset),
+                                      at(294.55 - inset, 201.52 - inset)))
+            finish(shape, 0.042, (0, 0, 0))
+        for index in range(14):
+            # One end is 0.04 mm beside the grid, as print noise leaves it.
+            x, y = 25.4 + 6.35 * index, 25.4 + 7.62 * index
+            shape.draw_line(at(x + 0.04, y), at(x + 12.7, y))
+            finish(shape, 0.254, navy)
+        shape.draw_rect(fitz.Rect(at(152.4, 50.8), at(172.72, 66.04)))
+        finish(shape, 0.042, (0.502, 0, 0), (1, 1, 0.69))
+        for row in (53.34, 58.42):
+            shape.draw_line(at(152.4, row), at(147.32, row))
+            finish(shape, 0.254, (0, 0, 0))
+        shape.draw_circle(at(38.1, 25.4), 0.51 * scale * mm)
+        finish(shape, 0.0, navy, navy)
+        shape.commit()
+        for value, x, y in (("U27", 152.4, 49.5), ("AMP4", 152.4, 68.6),
+                            ("2026-11-29", 200.0, 195.0)):
+            page.insert_text(at(x, y), value, fontname="tiro",
+                             fontsize=2.28 * scale * mm, color=navy)
+        page.insert_text(at(152.4, 49.5), "COU27", fontname="cour",
+                         fontsize=2.28 * scale * mm, render_mode=3)
+        return page
+
+    @staticmethod
+    def extracted(page, raw=False, flavor="altium"):
+        """What ``dump_page`` gave of a page before it was recognized."""
+        lines, curves, rectangles = pdf_dump.extract_drawings(
+            page, raw, flavor=flavor
+        )
+        markers = []
+        texts = pdf_dump.extract_texts(page, raw, markers)
+        width, height = (
+            round(value, 3) if raw else pdf_dump.pt2mm(value)
+            for value in (page.rect.width, page.rect.height)
+        )
+        return {
+            "width": width, "height": height, "lines": lines,
+            "curves": curves, "rectangles": rectangles, "texts": texts,
+            **({"flavor": "altium", "component_markers": markers}
+               if flavor == "altium" else {}),
+        }
+
+    def test_full_size_page_is_dumped_as_before(self):
+        page = self.drawn_sheet(1.0)
+        before = self.extracted(page)
+        self.assertEqual(len(pdf_dump._altium_borders(before)), 1)
+        self.assertTrue(before["curves"])
+        self.assertEqual(len(before["component_markers"]), 1)
+        pdf_dump.normalize_altium_page(before)
+        before["print_scale"] = 1.0
+        self.assertEqual(
+            pdf_dump.dump_page(page, raw=False, flavor="altium"), before
+        )
+        before["decoded"] = pdf_dump.decode_page(before)
+        self.assertEqual(
+            pdf_dump.dump_page(page, raw=False, decode=True,
+                               flavor="altium"),
+            before,
+        )
+
+    def test_raw_and_orcad_pages_are_dumped_as_before(self):
+        page = self.drawn_sheet(0.5)
+        for raw, flavor in ((True, "altium"), (True, None), (False, None),
+                            (False, "orcad")):
+            with self.subTest(raw=raw, flavor=flavor):
+                for options in ({}, {"print_scale": 0.5}):
+                    self.assertEqual(
+                        pdf_dump.dump_page(page, raw=raw, flavor=flavor,
+                                           **options),
+                        self.extracted(page, raw, flavor),
+                    )
+
+    def test_scaled_page_is_dumped_at_full_size(self):
+        page = self.drawn_sheet(0.733, 30.0, 20.0)
+        dumped = pdf_dump.dump_page(page, raw=False, decode=True,
+                                    flavor="altium")
+        self.assertAlmostEqual(dumped["print_scale"], 0.733, delta=0.0002)
+        self.assertAlmostEqual(dumped["width"], 297 / 0.733, delta=0.2)
+        self.assertAlmostEqual(dumped["height"], 210 / 0.733, delta=0.2)
+        # Where the corner of the sheet's paper lies on the enlarged page.
+        left, top = 30 / 0.733, 20 / 0.733
+        border = dumped["sheet_border"]
+        for key, value in (("x0", left + 2.45), ("y0", top + 8.48),
+                           ("x1", left + 294.55), ("y1", top + 201.52)):
+            self.assertAlmostEqual(border[key], value, delta=0.1)
+        for phase, start in zip(dumped["grid_phase"], (left, top)):
+            off = (phase - start) / 1.27
+            self.assertAlmostEqual(off, round(off), delta=0.05)
+
+        (component,) = dumped["decoded"]["components"]
+        self.assertEqual(component["reference"], "U27")
+        self.assertEqual(len(component["pins"]), 2)
+        self.assertTrue(dumped["texts"][0]["designator"])
+        self.assertAlmostEqual(dumped["texts"][0]["size"], 2.28, delta=0.02)
+        # The ends of the wires are on Altium's drawing unit.
+        self.assertEqual(len(dumped["decoded"]["wires"]), 14)
+        for axis, phase in zip("xy", dumped["grid_phase"]):
+            for drawn in dumped["decoded"]["wires"]:
+                for end in ("start", "end"):
+                    steps = (drawn[end][axis] - phase) / 0.254
+                    self.assertAlmostEqual(steps, round(steps), delta=0.003)
+
+        expected = self.extracted(page)
+        pdf_dump.rescale_altium_page(
+            expected, pdf_dump.estimate_print_scale(expected)
+        )
+        pdf_dump.normalize_altium_page(expected)
+        expected["decoded"] = pdf_dump.decode_page(expected)
+        self.assertEqual(dumped, expected)
+
+    def test_requested_scale_is_passed_on(self):
+        page = self.drawn_sheet(1.0)
+        for options, requested in (({}, None), ({"print_scale": 0.7}, 0.7)):
+            with mock.patch.object(
+                pdf_dump, "estimate_print_scale",
+                side_effect=lambda page_data, requested=None:
+                    pdf_dump.PrintScale(requested or 0.25),
+            ):
+                dumped = pdf_dump.dump_page(page, raw=False,
+                                            flavor="altium", **options)
+            with self.subTest(requested=requested):
+                self.assertEqual(dumped["print_scale"], requested or 0.25)
+                self.assertNotIn("sheet_border", dumped)
+
+    def test_snapping_in_phase_with_the_wire_grid(self):
+        def snapped(*values, phase=0.4):
+            mapping = pdf_dump._snap_axis(values, 0.254, phase)
+            return [mapping[value] for value in values]
+
+        self.assertEqual(snapped(0.41, 0.395), [0.4, 0.4])
+        self.assertEqual(snapped(0.41), [0.4])
+        self.assertEqual(snapped(0.395), [0.4])
+        self.assertEqual(snapped(1.05), [1.162])
+        self.assertEqual(snapped(10.17), [10.052])
+        self.assertEqual(snapped(1.05, phase=-0.1), [1.17])
+        self.assertEqual(snapped(1.05, phase=0.0), [1.016])
+        # Rounded to 0.001 mm, as extraction and the wires are.
+        self.assertEqual(snapped(10.0, phase=0.1234), [10.029])
+
+    def test_snapping_merges_as_at_full_size(self):
+        # 0.527 is in the middle between two steps.
+        mapping = pdf_dump._snap_axis([0.519, 0.538], 0.254, 0.4)
+        self.assertEqual(mapping, {0.519: 0.654, 0.538: 0.654})
+        mapping = pdf_dump._snap_axis([0.517, 0.538], 0.254, 0.4)
+        self.assertEqual(mapping, {0.517: 0.4, 0.538: 0.654})
+
+    def test_snapping_without_a_phase(self):
+        self.assertEqual(
+            pdf_dump._snap_axis([0.05, 0.41, 1.07, 10.17, 25.034, 25.05]),
+            {0.05: 0.05, 0.41: 0.4, 1.07: 1.05, 10.17: 10.15,
+             25.034: 25.05, 25.05: 25.05},
+        )
+
+    def test_rescaled_page_snaps_each_axis_in_its_phase(self):
+        def page():
+            return altium_page(
+                lines=[altium_line("#000080", 25.9, 25.2, 51.2, 25.2)],
+                rectangles=[{"x0": 25.9, "y0": 50.6, "x1": 76.5,
+                             "y1": 76.1, "color": "#800000",
+                             "fill": "#ffffb0", "width": 0.042}],
+                curves=[{"points": [[25.9, 25.2], [51.2, 50.6]],
+                         "control_points": [[25.9, 25.2], [51.2, 50.6]],
+                         "color": "#0000ff", "fill": None, "width": 0.254}],
+                texts=[altium_text("AMP4", 25.9, 25.2, 31.2, 27.5,
+                                   "#000080")],
+            )
+
+        for phase, line_at, box_at in (
+            ((0.4, -0.1), (25.8, 25.3, 51.2, 25.3),
+             (25.8, 50.7, 76.6, 76.1)),
+            ((0.0, 0.0), (25.908, 25.146, 51.308, 25.146),
+             (25.908, 50.546, 76.454, 76.2)),
+            (None, (25.9, 25.2, 51.2, 25.2), (25.9, 50.6, 76.5, 76.1)),
+        ):
+            drawn = page()
+            if phase:
+                drawn["grid_phase"] = phase
+            pdf_dump.normalize_altium_page(drawn)
+            (stroke,), (box,) = drawn["lines"], drawn["rectangles"]
+            corners = ("x0", "y0", "x1", "y1")
+            with self.subTest(phase=phase):
+                self.assertEqual(
+                    tuple(stroke[key] for key in ("x1", "y1", "x2", "y2")),
+                    line_at,
+                )
+                self.assertEqual(tuple(box[key] for key in corners), box_at)
+                self.assertEqual(
+                    [tuple(body[key] for key in corners)
+                     for body in drawn["altium_body_boxes"]],
+                    [box_at],
+                )
+                # Curves and texts are not snapped.
+                for key in ("points", "control_points"):
+                    self.assertEqual(drawn["curves"][0][key],
+                                     page()["curves"][0][key])
+                for key in ("x", "y", "x1", "y1"):
+                    self.assertEqual(drawn["texts"][0][key],
+                                     page()["texts"][0][key])
+
+    @staticmethod
+    def box_part(scale, wire_width):
+        """A box with six pins on each side, and wires, printed at ``scale``.
+
+        It is drawn 0.4 mm off the 1.27 mm grid.
+        """
+        def grid(steps):
+            return 0.4 + 1.27 * steps
+
+        left, right, top = grid(150), grid(166), grid(80)
+        strokes, texts = [], [
+            ("U27", left, top - 2.4, "#000080", "Times New Roman", 2.28),
+            ("AMP4", left, top + 17.9, "#000080", "Times New Roman", 2.28),
+        ]
+        for row in range(6):
+            y = grid(82 + 2 * row)
+            for edge, out, length in ((left, -1, 2), (right, 1, 1)):
+                end = edge + out * 1.27 * length
+                number = str(row + 1 + (6 if out > 0 else 0))
+                strokes += [
+                    ("#000000", edge, y, end, y, 0.254),
+                    ("#000080", end, y, end + out * 12.7, y, wire_width),
+                ]
+                texts += [
+                    (number, (edge + end) / 2 - 0.5, y - 1.5, "#000000",
+                     "Arial", 1.3),
+                    (f"IO{number}", edge + (0.6 if out < 0 else -4.0),
+                     y - 0.7, "#000000", "Courier", 1.4),
+                ]
+        points = printed_grid(14, scale, start=60.09, step=5)
+        lines, rectangles = altium_border(scale)
+        rectangles += drawn_rectangle(
+            *(value * scale for value in (left, top, right, top + 17.78)),
+            color="#800000", fill="#ffffb0", width=round(0.042 * scale, 3),
+        )[1]
+        lines += altium_wires(points, points,
+                              width=round(wire_width * scale, 3))
+        lines += [
+            altium_line(color, *(round(value * scale, 3) for value in ends),
+                        width=round(width * scale, 3))
+            for color, *ends, width in strokes
+        ]
+        return altium_page(lines=lines, rectangles=rectangles, texts=[
+            altium_text(
+                value,
+                *(round(edge * scale, 3)
+                  for edge in (x, y, x + size * len(value) / 2, y + size)),
+                color, font=font, size=round(size * scale, 2),
+            )
+            for value, x, y, color, font, size in texts
+        ])
+
+    def test_pins_are_found_at_every_width_of_the_wires(self):
+        def recognized(scale, width):
+            page = self.box_part(scale, width)
+            pdf_dump.rescale_altium_page(
+                page, pdf_dump.estimate_print_scale(page)
+            )
+            self.assertAlmostEqual(page["print_scale"], scale, delta=0.0001)
+            semantic = decode_altium_page(page)
+            (part,) = semantic["components"]
+            self.assertEqual((part["reference"], part["value"]),
+                             ("U27", "AMP4"))
+            ends = {(drawn[end]["x"], drawn[end]["y"])
+                    for drawn in semantic["wires"]
+                    for end in ("start", "end")}
+            return len(semantic["wires"]), {
+                pin["number"]: (
+                    pin["name"], pin["side"],
+                    (pin["hot"]["x"], pin["hot"]["y"]) in ends,
+                    *(pin[end][axis] for end in ("hot", "other")
+                      for axis in "xy"),
+                )
+                for pin in part["pins"]
+            }
+
+        # 4, 10 and 20 mil, three of Altium's line widths.
+        for width in (0.1016, 0.254, 0.508):
+            with self.subTest(width=width):
+                wires, pins = recognized(1.0, width)
+                self.assertEqual((len(pins), wires), (12, 26))
+                self.assertTrue(all(pin[2] for pin in pins.values()))
+                small_wires, small_pins = recognized(0.733, width)
+                self.assertEqual(small_wires, wires)
+                self.assertEqual(
+                    {number: pin[:3] for number, pin in small_pins.items()},
+                    {number: pin[:3] for number, pin in pins.items()},
+                )
+                for number, pin in pins.items():
+                    # Full-size pages are snapped to 0.05 mm.
+                    for at, small_at in zip(pin[3:], small_pins[number][3:]):
+                        self.assertAlmostEqual(small_at, at, delta=0.03)
+
+    def titleblock_texts(self, style, paper, designators):
+        """Which of ``designators``, name to sheet position, are in the title
+        block of a sheet printed at 0.5 in an A4 page's bottom right corner.
+        """
+        left, top = 297 - paper[0] / 2, 210 - paper[1] / 2
+        lines, rectangles = altium_border(
+            0.5, style, (left + paper[0] / 4, top + paper[1] / 4)
+        )
+        page = altium_page(lines=lines, rectangles=rectangles, texts=[
+            # Centred on its position.
+            altium_text(name, left + x / 2 - 1, top + y / 2 - 0.5,
+                        left + x / 2 + 1, top + y / 2 + 0.5, "#000080",
+                        size=1.14)
+            for name, (x, y) in designators.items()
+        ])
+        pdf_dump.rescale_altium_page(
+            page, pdf_dump.estimate_print_scale(page)
+        )
+        self.assertAlmostEqual(page["print_scale"], 0.5, delta=0.0001)
+        pdf_dump.normalize_altium_page(page)
+        return {text["text"] for text in page["texts"]
+                if not pdf_dump.is_reference_text(text, "altium")}
+
+    def test_title_block_is_where_the_sheet_has_it(self):
+        self.assertEqual(
+            self.titleblock_texts(
+                ALTIUM_SHEETS["A4"], (297.0, 210.0),
+                {"R1": (200.0, 150.0), "R2": (200.0, 190.0),
+                 "R3": (177.0, 190.0), "R4": (200.0, 175.0),
+                 "R5": (179.5, 177.5), "R6": (295.0, 208.0)},
+            ),
+            {"R2", "R5", "R6"},
+        )
+
+    def test_title_block_of_a_larger_sheet(self):
+        self.assertEqual(
+            self.titleblock_texts(
+                ALTIUM_SHEETS["A3"], (420.0, 297.0),
+                {"R1": (300.0, 248.0), "R2": (251.0, 290.0),
+                 "R3": (253.0, 251.0), "R4": (418.0, 295.0),
+                 "R5": (250.0, 230.0)},
+            ),
+            {"R3", "R4"},
+        )
+
+    def test_title_block_region(self):
+        def region(**extra):
+            box = pdf_dump._altium_titleblock_bbox(altium_page(**extra))
+            return [round(box[key], 3) for key in ("x0", "y0", "x1", "y1")]
+
+        as_printed = [178.2, 176.4, 297.0, 210.0]
+        self.assertEqual(region(), as_printed)
+        # A page that only the user's scale rescaled has no border.
+        self.assertEqual(region(print_scale=0.5, grid_phase=(0.4, 0.4)),
+                         as_printed)
+        self.assertEqual(
+            region(width=600.0, height=400.0, print_scale=0.5),
+            [360.0, 336.0, 600.0, 400.0],
+        )
+        # A4 and A3 paper around the middle of the border.
+        border = {"x0": 10.0, "y0": 10.0, "x1": 302.1, "y1": 203.04}
+        for size in ({}, {"width": 600.0, "height": 400.0}):
+            self.assertEqual(region(sheet_border=border, **size),
+                             [185.75, 177.92, 304.55, 211.52])
+        border = {"x0": 10.0, "y0": 10.0, "x1": 403.7, "y1": 291.94}
+        self.assertEqual(region(sheet_border=border),
+                         [248.85, 251.95, 416.85, 299.47])
+
+    def test_consolas_value_above_the_title_block(self):
+        # A part of a sheet in the corner of the enlarged page, whose last
+        # 40 % by 16 % it stands in.
+        border = {"x0": 299.45, "y0": 218.48, "x1": 591.55, "y1": 411.52}
+        value = altium_text("4K7", 500.0, 360.0, 504.0, 362.0, "#000080",
+                            font="Consolas")
+        field = altium_text("4K7", 500.0, 400.0, 504.0, 402.0, "#000080",
+                            font="Consolas")
+        page = altium_page(width=594.0, height=420.0, sheet_border=border)
+        self.assertTrue(pdf2kicad._is_consolas_passive_value(value, page))
+        self.assertFalse(pdf2kicad._is_consolas_passive_value(field, page))
+        del page["sheet_border"]
+        self.assertFalse(pdf2kicad._is_consolas_passive_value(value, page))
+
+    def test_paper_of_every_sheet_style(self):
+        papers = [
+            pdf_dump.altium_sheet_paper({
+                "x0": 17.5, "y0": 12.5,
+                "x1": 17.5 + width * 0.254, "y1": 12.5 + height * 0.254,
+            })
+            for width, height in ALTIUM_SHEETS.values()
+        ]
+        self.assertEqual(papers, [
+            "A4", "A3", "A2", "A1", "A0",
+            "A4", "A3", "A2", "A1", "A0",
+            "A4", "A3", "A2",
+            "A4", "A3", "A2", "A1", "A0",
+        ])
+
+    def test_paper_is_exceeded_by_at_most_ten_millimetres(self):
+        for width, height, paper in (
+            (307.0, 220.0, "A4"), (307.02, 150.0, "A3"),
+            (150.0, 220.02, "A3"), (430.0, 307.0, "A3"),
+            (430.02, 307.0, "A2"), (430.0, 307.02, "A2"),
+            (1199.0, 851.0, "A0"), (1300.0, 900.0, "A0"),
+        ):
+            with self.subTest(width=width, height=height):
+                self.assertEqual(
+                    pdf_dump.altium_sheet_paper(
+                        {"x0": 0.0, "y0": 0.0, "x1": width, "y1": height}
+                    ),
+                    paper,
+                )
+
+    def test_paper_sizes_are_shared(self):
+        self.assertEqual(pdf_dump.PAPER_SIZES, {
+            "A0": (1189.0, 841.0), "A1": (841.0, 594.0),
+            "A2": (594.0, 420.0), "A3": (420.0, 297.0),
+            "A4": (297.0, 210.0),
+        })
+        self.assertIs(pdf2kicad.PAPER_SIZES, pdf_dump.PAPER_SIZES)
+
+
 def wire(x1, y1, x2, y2):
     return {"start": {"x": x1, "y": y1}, "end": {"x": x2, "y": y2}}
 
