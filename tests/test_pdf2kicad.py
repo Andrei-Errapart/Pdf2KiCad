@@ -4499,8 +4499,59 @@ class GlobalLabelTests(unittest.TestCase):
         self.assertIn("(at 8.46 7.46 180)", rendered)
         self.assertIn("(justify right)", rendered)
 
+    def test_label_is_justified_towards_its_direction(self):
+        # KiCad keeps the text upright: it reads 180 degrees as 0 and 270 as
+        # 90, and the justification alone then tells the two sides apart.
+        for direction, angle, justify in (
+            ("right", 0, "left"),
+            ("up", 90, "left"),
+            ("left", 180, "right"),
+            ("down", 270, "right"),
+        ):
+            with self.subTest(direction=direction):
+                rendered = pdf2kicad._label(
+                    pdf2kicad.UuidFactory(b"global-label-direction"),
+                    pdf2kicad.coordinate_transform("A4"),
+                    {
+                        "name": "SYNC_N",
+                        "point": (11.0, 10.0),
+                        "kind": "global",
+                        "direction": direction,
+                        "angle": angle,
+                    },
+                )
+                self.assertIn(f"(at 8.46 7.46 {angle})", rendered)
+                self.assertEqual(
+                    re.findall(r"\(justify [^)]*\)", rendered),
+                    [f"(justify {justify})"],
+                )
+
 
 class LocalLabelTests(unittest.TestCase):
+    def test_label_is_justified_towards_its_direction(self):
+        for angle, justify in (
+            (0, "left bottom"),
+            (90, "left bottom"),
+            (180, "right bottom"),
+            (270, "right bottom"),
+        ):
+            with self.subTest(angle=angle):
+                rendered = pdf2kicad._label(
+                    pdf2kicad.UuidFactory(b"local-label-direction"),
+                    pdf2kicad.coordinate_transform("A4"),
+                    {
+                        "name": "SENS_IRQ#",
+                        "point": (11.0, 10.0),
+                        "kind": "local",
+                        "angle": angle,
+                    },
+                )
+                self.assertIn(f"(at 8.46 7.46 {angle})", rendered)
+                self.assertEqual(
+                    re.findall(r"\(justify [^)]*\)", rendered),
+                    [f"(justify {justify})"],
+                )
+
     def test_hash_suffix_is_valid_in_a_local_label(self):
         label = {
             "text": "SENS_IRQ#",

@@ -4581,8 +4581,10 @@ def _label(factory, transform, label) -> str:
     x, y = transform.xy(*label["point"])
     angle = int(label.get("angle", 0)) % 360
     name = _esc(label["name"])
+    # KiCad reads 180 degrees as 0 and 270 as 90, to keep the text upright;
+    # the justification alone then says which side of its point it is on.
     if label["kind"] == "global":
-        justify = "right" if angle == 180 else "left"
+        justify = "right" if angle in (180, 270) else "left"
         return (
             f'\t(global_label "{name}"\n'
             "\t\t(shape bidirectional)\n"
