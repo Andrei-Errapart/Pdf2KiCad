@@ -84,7 +84,7 @@ class CoordinateTransformTests(unittest.TestCase):
                     self.assertEqual(
                         pdf2kicad.coordinate_transform(paper, flavor),
                         pdf2kicad.CoordinateTransform(
-                            paper, scale, 2.54 / scale
+                            paper, scale, 2.54 / scale, 2.54 / scale
                         ),
                     )
 
@@ -9587,6 +9587,501 @@ class AltiumRescaleTests(unittest.TestCase):
             "A4": (297.0, 210.0),
         })
         self.assertIs(pdf2kicad.PAPER_SIZES, pdf_dump.PAPER_SIZES)
+
+
+class AltiumSheetPlacementTests(unittest.TestCase):
+    """Rescaled sheets on their own paper, their wires on KiCad's grid."""
+
+    PAPERS = ("A4", "A3", "A2", "A1", "A0")
+    # An A4 sheet's border, and its middle.
+    BORDER = {"x0": 10.0, "y0": 10.0, "x1": 302.1, "y1": 203.04}
+    MIDDLE = (156.05, 106.52)
+
+    @staticmethod
+    def rescaled(border=None, phase=None, **overrides):
+        """An A4 page printed at 0.733, as it is dumped."""
+        page = altium_page(**{"width": 405.184, "height": 286.494,
+                              "print_scale": 0.733, **overrides})
+        if border:
+            page["sheet_border"] = border
+        if phase:
+            page["grid_phase"] = phase
+        return page
+
+    @staticmethod
+    def transform(page, paper="A4"):
+        return pdf2kicad.coordinate_transform(paper, "altium", page)
+
+    def origin(self, page, paper="A4"):
+        transform = self.transform(page, paper)
+        return transform.origin_x, transform.origin_y
+
+    def test_full_size_sheets_keep_their_origin(self):
+        unscaled = altium_page()
+        self.assertNotIn("print_scale", unscaled)
+        for paper in self.PAPERS:
+            expected = pdf2kicad.CoordinateTransform(paper, 1.0, 2.54, 2.54)
+            with self.subTest(paper=paper):
+                self.assertEqual(
+                    pdf2kicad.coordinate_transform(paper, "altium"), expected
+                )
+                for page in (
+                    None, unscaled, altium_page(print_scale=1.0),
+                    self.rescaled(self.BORDER, (0.33, -0.2),
+                                  print_scale=1.0),
+                ):
+                    self.assertEqual(self.transform(page, paper), expected)
+
+    def test_orcad_sheets_keep_their_origin(self):
+        for paper, scale in zip(self.PAPERS, (1, 10 / 7, 2, 20 / 7, 4)):
+            expected = pdf2kicad.CoordinateTransform(
+                paper, scale, 2.54 / scale, 2.54 / scale
+            )
+            for flavor in ("orcad", None):
+                for page in (None, altium_page(flavor=flavor),
+                             self.rescaled(self.BORDER, flavor=flavor)):
+                    with self.subTest(paper=paper, flavor=flavor):
+                        self.assertEqual(
+                            pdf2kicad.coordinate_transform(
+                                paper, flavor, page
+                            ),
+                            expected,
+                        )
+
+    def test_rescaled_sheet_is_centred_on_its_paper(self):
+        page = self.rescaled(self.BORDER, (0.33, -0.2))
+        transform = self.transform(page)
+        self.assertEqual(
+            transform, pdf2kicad.CoordinateTransform("A4", 1.0, 7.95, 1.07)
+        )
+        self.assertEqual(transform.xy(10.0, 10.0), (2.05, 8.93))
+        self.assertEqual(transform.source(2.05, 8.93), (10.0, 10.0))
+        self.assertEqual(transform.delta(7.62), 7.62)
+        self.assertEqual(self.origin(self.rescaled(self.BORDER, (0.0, 0.0))),
+                         (7.62, 1.27))
+        # Without a phase, exactly.
+        page = self.rescaled(self.BORDER)
+        self.assertEqual(self.origin(page), (7.55, 1.52))
+        self.assertEqual(self.transform(page).xy(*self.MIDDLE),
+                         (148.5, 105.0))
+
+    def test_rescaled_sheet_on_a_chosen_paper(self):
+        self.assertEqual(
+            self.transform(self.rescaled(self.BORDER, (0.33, -0.2)), "A3"),
+            pdf2kicad.CoordinateTransform("A3", 1.0, -54.28, -42.11),
+        )
+        for paper in self.PAPERS:
+            width, height = pdf2kicad.PAPER_SIZES[paper]
+            for phase in ((0.33, -0.2), (0.0, 0.0), (-0.6349, 0.6349), None):
+                transform = self.transform(
+                    self.rescaled(self.BORDER, phase), paper
+                )
+                x, y = transform.xy(*self.MIDDLE)
+                # Half a step of the grid.
+                delta = 0.635 + 0.005 if phase else 0.005
+                with self.subTest(paper=paper, phase=phase):
+                    self.assertEqual(transform.paper, paper)
+                    self.assertEqual(transform.scale, 1.0)
+                    self.assertAlmostEqual(x, width / 2, delta=delta)
+                    self.assertAlmostEqual(y, height / 2, delta=delta)
+
+    def test_rescaled_sheet_without_a_border_is_centred_by_its_size(self):
+        page = self.rescaled()
+        for paper, expected in (("A3", (-7.408, -5.253)),
+                                ("A4", (54.092, 38.247))):
+            with self.subTest(paper=paper):
+                self.assertEqual(self.origin(page, paper), expected)
+        self.assertEqual(self.origin(self.rescaled(phase=(0.4, -0.1)), "A3"),
+                         (-7.22, -5.18))
+
+    def test_origins_are_rounded_to_a_thousandth(self):
+        for phase, expected in (
+            ((0.33333, -0.21212), (7.953, 1.058)),
+            # The nearest step of the grid is the one below or above.
+            ((0.561, -0.39), (8.181, 2.15)), ((0.569, -0.38), (6.919, 0.89)),
+        ):
+            with self.subTest(phase=phase):
+                self.assertEqual(
+                    self.origin(self.rescaled(self.BORDER, phase)), expected
+                )
+        page = self.rescaled(width=405.1847, height=286.4943)
+        self.assertEqual(self.origin(page, "A3"), (-7.408, -5.253))
+
+    def test_source_is_the_inverse_of_xy(self):
+        numbers = random.Random(815)
+        for page in (altium_page(print_scale=1.0), self.rescaled(self.BORDER),
+                     self.rescaled(self.BORDER, (0.33333, -0.21212)),
+                     self.rescaled(phase=(-0.45678, 0.56789))):
+            for paper in self.PAPERS:
+                transform = self.transform(page, paper)
+                for _ in range(50):
+                    point = (numbers.uniform(-60.0, 1200.0),
+                             numbers.uniform(-60.0, 900.0))
+                    emitted = transform.xy(*point)
+                    back = transform.source(*emitted)
+                    with self.subTest(paper=paper, point=point):
+                        for actual, expected in zip(back, point):
+                            self.assertAlmostEqual(actual, expected,
+                                                   delta=0.01)
+                        self.assertEqual(transform.xy(*back), emitted)
+        # Emitted to a hundredth, and found to a thousandth.
+        transform = self.transform(
+            self.rescaled(self.BORDER, (0.33333, -0.21212))
+        )
+        self.assertEqual(transform.xy(10.0, 10.0), (2.05, 8.94))
+        self.assertEqual(transform.source(2.05, 8.93), (10.003, 9.988))
+        self.assertEqual(transform.source(2.0504, 8.9296), (10.003, 9.988))
+
+    def test_paper_of_a_rescaled_sheet(self):
+        a3 = {"x0": 13.15, "y0": 7.53, "x1": 406.85, "y1": 289.47}
+        page = self.rescaled(a3, width=297.0, height=210.0)
+        self.assertEqual(pdf2kicad.detect_paper([page], "auto"), "A3")
+        self.assertEqual(pdf2kicad.detect_paper([page], "A4"), "A4")
+        # An A4 sheet on a page that is as large as A3 once it is enlarged.
+        page = self.rescaled(self.BORDER)
+        self.assertEqual(pdf2kicad.detect_paper([page], "auto"), "A4")
+        self.assertEqual(pdf2kicad.detect_paper([page], "A3"), "A3")
+        # Tabloid is wider than A3 paper, if nearer to it than to A2.
+        page = self.rescaled({"x0": 0.0, "y0": 0.0, "x1": 431.8, "y1": 279.4})
+        self.assertEqual(pdf2kicad.detect_paper([page], "auto"), "A2")
+        # Without a border the page's size decides, as at full size.
+        page = self.rescaled()
+        self.assertEqual(pdf2kicad.detect_paper([page], "auto"), "A3")
+        self.assertEqual(pdf2kicad.detect_paper([page], "A4"), "A4")
+
+    def test_curves_are_drawn_with_both_origins(self):
+        transform = self.transform(self.rescaled(self.BORDER, (0.33, -0.2)))
+        curve = {"points": [[10.0, 10.0], [11.5, 10.75], [13.0, 12.25]],
+                 "color": "#0000ff", "fill": None, "width": 0.254}
+        points = "(pts (xy 2.05 8.93) (xy 3.55 9.68) (xy 5.05 11.18))"
+        self.assertIn(points, pdf2kicad._graphic_curve(
+            pdf2kicad.UuidFactory(b"curve"), transform, curve
+        ))
+        page = altium_page(curves=[curve])
+        rendered = pdf2kicad.render_page(
+            pdf2kicad.UuidFactory(b"page"), page, decode_altium_page(page),
+            transform, "Example", True,
+        )
+        self.assertIn('(paper "A4")', rendered)
+        self.assertIn(points, rendered)
+
+    def test_wires_on_the_grid_are_emitted_on_multiples_of_50_mil(self):
+        for phase in ((0.33, -0.2), (0.33333, -0.63499), (0.0, 0.0005),
+                      (-0.05286, 0.62345)):
+            page = self.rescaled(self.BORDER, phase)
+            for paper in self.PAPERS:
+                transform = self.transform(page, paper)
+                for step in range(0, 240, 7):
+                    start, end = (
+                        dict(zip("xy", (
+                            round(offset + 1.27 * index, 3)
+                            for offset, index in zip(phase, at)
+                        )))
+                        for at in ((step, step + 3), (step + 10, step + 3))
+                    )
+                    rendered = synthetic_checks.parse_sexpr(pdf2kicad._wire(
+                        pdf2kicad.UuidFactory(b"wire"), transform,
+                        {"start": start, "end": end},
+                    ))
+                    ends = synthetic_checks.children(
+                        synthetic_checks.child(rendered, "pts"), "xy"
+                    )
+                    self.assertEqual(len(ends), 2)
+                    with self.subTest(phase=phase, paper=paper, step=step):
+                        for _key, *at in ends:
+                            for value in at:
+                                self.assertEqual(
+                                    round(float(value) * 100) % 127, 0
+                                )
+
+    @staticmethod
+    def printed_sheet(scale, left, top):
+        """An A3 sheet printed at ``scale`` on an A4 page, as a PDF.
+
+        ``left`` and ``top`` are where the corner of its paper lies.
+        """
+        full_size = fitz.open()
+        sheet = synthetic._Sheet(full_size, 420.0, 297.0)
+        black, navy = synthetic.BLACK, synthetic.ALTIUM_WIRE
+
+        def at(column, row):
+            return 13.15 + 1.27 * column, 7.53 + 1.27 * row
+
+        def connect(start, end):
+            sheet.line(navy, *at(*start), *at(*end), width=0.254)
+
+        for inset in (0.0, 5.08):
+            sheet.rect(13.15 + inset, 7.53 + inset, 406.85 - inset,
+                       289.47 - inset, black, width=0.042)
+        # The title block.
+        for start, end in (((220, 196), (306, 196)), ((220, 206), (306, 206)),
+                           ((220, 196), (220, 218))):
+            sheet.line(black, *at(*start), *at(*end), width=0.042)
+        for label, value, row in (("Title:", "Example Sheet", 201),
+                                  ("Rev:", "F", 212)):
+            sheet.text(label, *at(222, row), 1.8)
+            sheet.text(value, *at(232, row), 1.8, synthetic.ALTIUM_TEXT)
+        # A part.  Its first pin has a label, its second a label and, from a
+        # junction, a resistor to ground, its third a port and its fourth a
+        # no-connect.
+        synthetic._altium_box(
+            sheet, "U27", "AMP4", (*at(100, 60), *at(116, 78)),
+            [(number, name, at(column, row)) for number, name, column, row in (
+                ("1", "INA", 96, 62), ("2", "INB", 96, 70),
+                ("3", "OUT", 120, 62), ("4", "NC", 120, 70),
+            )],
+        )
+        connect((80, 62), (96, 62))
+        connect((80, 70), (96, 70))
+        connect((88, 70), (88, 72))
+        connect((120, 62), (130, 62))
+        for name, row in (("SNS", 62), ("REF", 70)):
+            synthetic._altium_net_label(sheet, name, *at(82, row))
+        synthetic._altium_junction(sheet, *at(88, 70))
+        synthetic._altium_port(sheet, "LINK", *at(130, 62))
+        synthetic._altium_no_erc(sheet, *at(120, 70))
+        x, y = at(88, 72)
+        for start in (y, y + 7.62):
+            sheet.line(black, x, start, x, start + 2.54, width=0.254)
+        sheet.lines(synthetic.ALTIUM_GRAPHIC, [
+            (x - 1.016, y + 2.54), (x + 1.016, y + 2.54),
+            (x + 1.016, y + 7.62), (x - 1.016, y + 7.62),
+            (x - 1.016, y + 2.54),
+        ], width=0.254)
+        for value, down in (("R41", 4.2), ("68K", 6.4)):
+            sheet.text_at(value, x + 2.0, y + down, 1.8,
+                          synthetic.ALTIUM_TEXT, "tiro", valign="middle")
+        synthetic._altium_ground(sheet, x, y + 10.16)
+        # Wires on many lines of the grid, and a curve.
+        for index in range(14):
+            connect((20 + 5 * index, 100 + 6 * index),
+                    (30 + 5 * index, 100 + 6 * index))
+        sheet.hop(*at(60, 40), 3.0, "#008000", 0.254)
+
+        document = fitz.open()
+        document.set_metadata({"creator": "Altium Designer"})
+        mm = synthetic.MM
+        page = document.new_page(width=297 * mm, height=210 * mm)
+        page.show_pdf_page(
+            fitz.Rect(left * mm, top * mm, (left + 420 * scale) * mm,
+                      (top + 297 * scale) * mm),
+            full_size,
+        )
+        return document.tobytes(no_new_id=True)
+
+    @staticmethod
+    def convert(pdf, **options):
+        """The only sheet as it is written and as KiCad reads it, and the
+        page's summary.
+        """
+        files, summary = pdf2kicad.convert_pdf_bytes(pdf, "board.pdf",
+                                                     **options)
+        (page,) = summary["pages"]
+        text = files[page["sheet_file"]]
+        return text, synthetic_checks.read_sheet("board", text), page
+
+    @staticmethod
+    def connected_points(sheet):
+        """Where what connects on a sheet stands, in hundredths of a mm."""
+        return [
+            *(end for ends in sheet.wires for end in ends),
+            *sheet.junctions, *sheet.no_connects,
+            *(at for *_label, at in sheet.labels),
+            *(at for *_power, at in sheet.power),
+            *(at for *_pin, at in sheet.pins),
+        ]
+
+    @staticmethod
+    def places(text):
+        """Where everything on a sheet stands, in hundredths of a mm, and the
+        sheet without that and its paper.
+        """
+        points = []
+
+        def without_places(node):
+            # Library symbols and unplaced fields do not stand on the sheet.
+            if (
+                not isinstance(node, list)
+                or node[0] == "lib_symbols" or "Intersheetrefs" in node
+            ):
+                return node
+            if node[0] in ("at", "xy", "start", "end"):
+                points.append(tuple(round(float(value) * 100)
+                                    for value in node[1:3]))
+                return [node[0], *node[3:]]
+            return [without_places(item) for item in node
+                    if item[:1] != ["paper"]]
+
+        return points, without_places(synthetic_checks.parse_sexpr(text))
+
+    @staticmethod
+    def outer_border(text):
+        """The corners of the largest rectangle drawn on a sheet."""
+        return max(
+            (
+                [tuple(map(float, synthetic_checks.child(rectangle, key)[1:]))
+                 for key in ("start", "end")]
+                for rectangle in synthetic_checks.children(
+                    synthetic_checks.parse_sexpr(text), "rectangle"
+                )
+            ),
+            key=lambda corners: math.dist(*corners),
+        )
+
+    def assert_border(self, text, middle, size):
+        (x0, y0), (x1, y1) = self.outer_border(text)
+        self.assertAlmostEqual(x1 - x0, size[0], delta=0.1)
+        self.assertAlmostEqual(y1 - y0, size[1], delta=0.1)
+        self.assertAlmostEqual((x0 + x1) / 2, middle[0], delta=0.64)
+        self.assertAlmostEqual((y0 + y1) / 2, middle[1], delta=0.64)
+
+    def test_sheet_on_a_smaller_paper_is_moved_as_a_whole(self):
+        pdf = self.printed_sheet(0.7, 2.7, 0.6)
+        for rcl in (False, True):
+            text, sheet, summary = self.convert(pdf, use_kicad_rcl=rcl)
+            small_text, small, small_summary = self.convert(
+                pdf, use_kicad_rcl=rcl, paper="A4"
+            )
+            with self.subTest(rcl=rcl):
+                self.assertEqual(summary["paper"], "A3")
+                self.assertIn('(paper "A3")', text)
+                self.assertIn('(paper "A4")', small_text)
+                self.assertEqual(small_summary, {**summary, "paper": "A4"})
+                self.assertEqual(
+                    {key: summary[key] for key in (
+                        "print_scale", "components", "pins", "wires",
+                        "junctions", "no_connects", "global_labels",
+                        "local_labels", "power_ports",
+                        "standardized_passives",
+                    )},
+                    {"print_scale": 0.7, "components": 2, "pins": 6,
+                     "wires": 18, "junctions": 1, "no_connects": 1,
+                     "global_labels": 3, "local_labels": 0, "power_ports": 1,
+                     "standardized_passives": int(rcl)},
+                )
+                self.assertEqual(summary["worksheet"]["title"],
+                                 "Example Sheet")
+
+                nets = synthetic_checks.netlist([sheet])
+                # No number is printed on the resistor's pins.
+                self.assertEqual(
+                    {frozenset((part, "" if part == "R41" else pin)
+                               for part, pin in net): sorted(names)
+                     for net, names in nets.items()},
+                    {frozenset({("U27", "1")}): ["SNS"],
+                     frozenset({("U27", "2"), ("R41", "")}): ["REF"],
+                     frozenset({("R41", "")}): ["GND"],
+                     frozenset({("U27", "3")}): ["LINK"],
+                     frozenset({("U27", "4")}): []},
+                )
+                self.assertEqual(synthetic_checks.netlist([small]), nets)
+                parts, small_parts = (
+                    [(part["reference"], part["value"], sorted(part["pins"]))
+                     for part in page.symbols]
+                    for page in (sheet, small)
+                )
+                self.assertEqual(sorted(parts), [
+                    ("R41", "68K", ["1", "2"]),
+                    ("U27", "AMP4", ["1", "2", "3", "4"]),
+                ])
+                self.assertEqual(small_parts, parts)
+
+                # What connects is moved exactly, and all the rest up to the
+                # rounding of its place.
+                (dx, dy), = {
+                    (new[0] - old[0], new[1] - old[1])
+                    for old, new in zip(
+                        self.connected_points(sheet),
+                        self.connected_points(small), strict=True,
+                    )
+                }
+                self.assertNotEqual((dx, dy), (0, 0))
+                (points, rest), (small_points, small_rest) = (
+                    self.places(value) for value in (text, small_text)
+                )
+                self.assertEqual(small_rest, rest)
+                self.assertGreater(len(points), 60)
+                for old, new in zip(points, small_points, strict=True):
+                    self.assertAlmostEqual(new[0] - old[0], dx, delta=1)
+                    self.assertAlmostEqual(new[1] - old[1], dy, delta=1)
+
+                for value, middle in ((text, (210.0, 148.5)),
+                                      (small_text, (148.5, 105.0))):
+                    self.assert_border(value, middle, (393.7, 281.94))
+
+    def test_wires_of_a_printed_sheet_keep_their_length_and_grid(self):
+        pdf = self.printed_sheet(0.7, 2.7, 0.6)
+        for paper in ("auto", *self.PAPERS):
+            _text, sheet, _summary = self.convert(pdf, paper=paper)
+            with self.subTest(paper=paper):
+                # As drawn at full size, in steps of the grid.
+                self.assertEqual(
+                    sorted(math.dist(*ends) / 127 for ends in sheet.wires),
+                    [2] + [10] * 15 + [16] * 2,
+                )
+                for ends in sheet.wires:
+                    for value in (*ends[0], *ends[1]):
+                        self.assertEqual(value % 127, 0)
+
+    @staticmethod
+    def drawn_sheets(*places):
+        """A PDF of A4 sheets on A4 pages, each with its scale and place."""
+        document = fitz.open()
+        for place in places:
+            page = AltiumRescaleTests.drawn_sheet(*place)
+            document.insert_pdf(page.parent)
+        return document.tobytes(no_new_id=True)
+
+    def test_every_page_has_its_own_scale_and_place(self):
+        files, summary = pdf2kicad.convert_pdf_bytes(
+            self.drawn_sheets((1.0,), (0.733, 30.0, 20.0), (0.5,), (1.0,)),
+            "board.pdf", flavor="altium",
+        )
+        for page, scale in zip(summary["pages"], (1.0, 0.733, 0.5, 1.0),
+                               strict=True):
+            self.assertAlmostEqual(page["print_scale"], scale, delta=0.0002)
+        self.assertEqual(
+            [page["paper"] for page in summary["pages"]], ["A4"] * 4
+        )
+        sheets = [files[page["sheet_file"]] for page in summary["pages"]]
+        for index in (1, 2):
+            self.assert_border(sheets[index], (148.5, 105.0), (292.1, 193.04))
+        # A full-size page is 2.54 mm further left and up than it is drawn.
+        for index in (0, 3):
+            (x0, y0), (x1, y1) = self.outer_border(sheets[index])
+            for actual, drawn in ((x0, 2.45), (y0, 8.48), (x1, 294.55),
+                                  (y1, 201.52)):
+                self.assertAlmostEqual(actual, drawn - 2.54, delta=0.04)
+
+    def test_summary_gives_the_print_scale(self):
+        small = self.printed_sheet(0.733, -5.0, -4.0)
+        for pdf, flavor, scales in (
+            (small, "auto", [0.733]),
+            (small, "orcad", [1.0]),
+            (self.drawn_sheets((1.0,)), "altium", [1.0]),
+            (synthetic.altium_schematic().pdf, "auto", [1.0, 1.0]),
+            (synthetic.orcad_schematic().pdf, "auto", [1.0, 1.0]),
+        ):
+            _files, summary = pdf2kicad.convert_pdf_bytes(
+                pdf, "board.pdf", flavor=flavor
+            )
+            with self.subTest(flavor=flavor):
+                self.assertEqual(
+                    [page["print_scale"] for page in summary["pages"]], scales
+                )
+
+    def test_print_scale_is_rounded_in_the_summary(self):
+        with mock.patch.object(
+            pdf_dump, "estimate_print_scale",
+            return_value=pdf_dump.PrintScale(0.51236789),
+        ):
+            _files, summary = pdf2kicad.convert_pdf_bytes(
+                self.drawn_sheets((1.0,)), "board.pdf", flavor="altium"
+            )
+        (page,) = summary["pages"]
+        self.assertEqual(page["print_scale"], 0.5124)
+        # Without a border the paper is the one nearest to the enlarged page.
+        self.assertEqual(page["paper"], "A2")
 
 
 def wire(x1, y1, x2, y2):

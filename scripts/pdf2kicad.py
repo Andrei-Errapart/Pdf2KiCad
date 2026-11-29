@@ -601,22 +601,23 @@ def _split_merged_reference_values(page: dict) -> None:
 class CoordinateTransform:
     paper: str
     scale: float
-    origin: float
-
-    def value(self, coordinate: float) -> float:
-        return round((coordinate - self.origin) * self.scale, 2)
+    origin_x: float
+    origin_y: float
 
     def delta(self, distance: float) -> float:
         return round(distance * self.scale, 2)
 
     def xy(self, x: float, y: float) -> tuple[float, float]:
-        return self.value(x), self.value(y)
+        return (
+            round((x - self.origin_x) * self.scale, 2),
+            round((y - self.origin_y) * self.scale, 2),
+        )
 
     def source(self, x: float, y: float) -> tuple[float, float]:
         """Return the PDF point that is emitted at (x, y)."""
         return (
-            round(x / self.scale + self.origin, 3),
-            round(y / self.scale + self.origin, 3),
+            round(x / self.scale + self.origin_x, 3),
+            round(y / self.scale + self.origin_y, 3),
         )
 
 
@@ -649,6 +650,10 @@ def detect_paper(pages: list[dict], requested: str) -> str:
     if requested != "auto":
         return requested
     if pages and all(page.get("flavor") == "altium" for page in pages):
+        border = pages[0].get("sheet_border")
+        if border:
+            # What a rescaled sheet was printed on need not be its own paper.
+            return pdf_dump.altium_sheet_paper(border)
         # Altium PDFs are printed 1:1; the sheet size stated in the title
         # block does not describe an additional print reduction.
         return _paper_for_page_size(pages[0])
@@ -673,16 +678,47 @@ def detect_paper(pages: list[dict], requested: str) -> str:
     return "A4"
 
 
+def _rescaled_origin(paper: str, page: dict) -> tuple[float, float]:
+    """The point of a rescaled Altium page that is emitted at (0, 0).
+
+    It puts the middle of the sheet's border, or of the page if that is not
+    known, in the middle of the paper.  If the phase of the wire grid is
+    known, it puts the grid on KiCad's as well, and the middle as near as
+    that allows.
+    """
+    border = page.get("sheet_border") or {
+        "x0": 0.0, "y0": 0.0, "x1": page["width"], "y1": page["height"],
+    }
+    width, height = PAPER_SIZES[paper]
+    origin = (
+        (border["x0"] + border["x1"] - width) / 2,
+        (border["y0"] + border["y1"] - height) / 2,
+    )
+    phase = page.get("grid_phase")
+    if phase is not None:
+        pitch = pdf_dump.ALTIUM_GRID_MM
+        origin = tuple(
+            offset + round((wanted - offset) / pitch) * pitch
+            for wanted, offset in zip(origin, phase)
+        )
+    return round(origin[0], 3), round(origin[1], 3)
+
+
 def coordinate_transform(
-    paper: str, flavor: str | None = None
+    paper: str, flavor: str | None = None, page: dict | None = None
 ) -> CoordinateTransform:
     scale = PAPER_SCALES[paper]
     if flavor == "altium":
-        # The factors are Capture's; an Altium sheet is taken as printed.
+        # The factors are Capture's; an Altium sheet is taken as printed, or
+        # was rescaled.
         scale = 1.0
+        if page is not None and page.get("print_scale", 1.0) != 1.0:
+            return CoordinateTransform(
+                paper, scale, *_rescaled_origin(paper, page)
+            )
     # Capture's source grid is 2.54 mm.  Printed PDFs retain one reduced
     # grid step as the border/origin offset.
-    return CoordinateTransform(paper, scale, 2.54 / scale)
+    return CoordinateTransform(paper, scale, 2.54 / scale, 2.54 / scale)
 
 
 def has_source_worksheet(page_records: list[dict]) -> bool:
@@ -5568,8 +5604,8 @@ def _graphic_rectangle(factory, transform, rectangle) -> str:
 
 def _graphic_curve(factory, transform, curve) -> str:
     points = " ".join(
-        f"(xy {transform.value(point[0]):.2f} {transform.value(point[1]):.2f})"
-        for point in curve["points"]
+        f"(xy {x:.2f} {y:.2f})"
+        for x, y in (transform.xy(*point) for point in curve["points"])
     )
     width = max(0.05, transform.delta(curve.get("width") or 0.05))
     return (
@@ -6036,7 +6072,9 @@ def convert_pdf_bytes(
     sheet_names = detect_sheet_names(pages)
     for index, page in enumerate(pages, 1):
         selected_paper = detect_paper([page], paper)
-        transform = coordinate_transform(selected_paper, page.get("flavor"))
+        transform = coordinate_transform(
+            selected_paper, page.get("flavor"), page
+        )
         if progress:
             progress(index, len(pages))
         semantic = decode_page(page)
@@ -6107,6 +6145,7 @@ def convert_pdf_bytes(
                 "sheet_name": page_name,
                 "sheet_file": page_filename,
                 "paper": selected_paper,
+                "print_scale": round(page.get("print_scale", 1.0), 4),
                 "wires": len(semantic["wires"]),
                 "buses": len(semantic["buses"]),
                 "bus_entries": len(semantic["bus_entries"]),
