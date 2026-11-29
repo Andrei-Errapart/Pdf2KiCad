@@ -4929,6 +4929,109 @@ class TextRenderingTests(unittest.TestCase):
         self.assertIn("(bold yes)", rendered)
         self.assertIn("(italic yes)", rendered)
 
+    @staticmethod
+    def residual_text_at(text):
+        rendered = pdf2kicad._graphic_text(
+            pdf2kicad.UuidFactory(b"residual-text"),
+            pdf2kicad.coordinate_transform("A4"),
+            {"text": "Y4", "color": "#000000", **text},
+        )
+        (x, y, angle), = re.findall(
+            r"\(at (\S+) (\S+) (\S+)\)", rendered
+        )
+        # KiCad starts the text at its point, and stands it on the point.
+        assert rendered.count("(justify left bottom)") == 1
+        return float(x), float(y), int(angle)
+
+    def test_residual_text_stands_in_its_box_at_every_angle(self):
+        # A residual text lies at (10, 20)-(40, 24) or, when vertical, at
+        # (10, 20)-(14, 50) on the sheet.  KiCad draws it 0.25 mm farther up.
+        lying = {"x": 12.54, "y": 22.54, "x1": 42.54, "y1": 26.54}
+        standing = {"x": 12.54, "y": 22.54, "x1": 16.54, "y1": 52.54}
+        for angle, box, size, expected in (
+            (0, lying, 2.8, (10.0, 24.4, 0)),
+            (90, standing, 2.8, (14.15, 50.25, 90)),
+            # KiCad draws these two upright.
+            (180, lying, 2.8, (10.0, 24.4, 0)),
+            (270, standing, 2.8, (14.15, 50.25, 90)),
+            (0, lying, 1.4, (10.0, 24.2, 0)),
+            (90, standing, 1.4, (13.95, 50.25, 90)),
+            (180, lying, 1.4, (10.0, 24.2, 0)),
+            (270, standing, 1.4, (13.95, 50.25, 90)),
+            # No size is taken as 1, and no text is drawn smaller than 0.5.
+            (0, lying, 0.35, (10.0, 24.1, 0)),
+            (90, standing, 0.35, (13.85, 50.25, 90)),
+            (0, lying, 0.0, (10.0, 24.14, 0)),
+            (90, standing, 0.0, (13.89, 50.25, 90)),
+            (0.3, lying, 2.8, (10.0, 24.4, 0)),
+            (359.8, lying, 2.8, (10.0, 24.4, 0)),
+            (89.7, standing, 2.8, (14.15, 50.25, 90)),
+            (270.2, standing, 2.8, (14.15, 50.25, 90)),
+        ):
+            with self.subTest(angle=angle, size=size):
+                self.assertEqual(
+                    self.residual_text_at(
+                        {**box, "size": size, "angle": angle}
+                    ),
+                    expected,
+                )
+
+    def test_slanted_residual_text_starts_at_the_corner_of_its_box(self):
+        self.assertEqual(
+            self.residual_text_at({
+                "x": 12.54, "y": 22.54, "x1": 32.54, "y1": 42.54,
+                "size": 2.8, "angle": 45,
+            }),
+            (10.0, 40.0, 45),
+        )
+
+    def test_residual_text_is_drawn_where_the_pdf_has_it(self):
+        # As KiCad draws a text in Arial: its baseline this many times the
+        # size off its point, and everything this far up the page.
+        baseline, lift = 0.397, 0.25
+        mm = 72 / 25.4
+        transform = pdf2kicad.coordinate_transform("A4")
+        offsets = {}
+        for size in (1.5, 2.3, 4.2):
+            with fitz.open() as doc:
+                page = doc.new_page(width=200 * mm, height=200 * mm)
+                for angle, point in (
+                    (0, (30, 40)), (90, (90, 80)),
+                    (180, (150, 40)), (270, (150, 80)),
+                ):
+                    page.insert_text(
+                        fitz.Point(*point) * mm, f"LANE{angle}",
+                        fontname="helv", fontsize=size * mm, rotate=angle,
+                    )
+                texts = pdf_dump.extract_texts(page, raw=False)
+            for text in texts:
+                printed = int(text["angle"])
+                self.assertEqual(text["text"], f"LANE{printed}")
+                x, y, angle = self.residual_text_at(text)
+                left, top = transform.xy(text["x"], text["y"])
+                right, bottom = transform.xy(text["x1"], text["y1"])
+                y -= lift
+                if angle == 0:
+                    foot = bottom - (y - baseline * size / 1.4)
+                    start = x - left
+                else:
+                    foot = right - (x - baseline * size / 1.4)
+                    start = bottom - y
+                offsets[size, printed] = foot
+                with self.subTest(size=size, printed=printed):
+                    self.assertEqual(angle, printed % 180)
+                    self.assertAlmostEqual(start, 0.0, delta=0.011)
+                    # Room for descenders below it, and more for capitals
+                    # above.
+                    self.assertGreater(foot, 0.0)
+                    self.assertLess(foot + 0.72 * size, (
+                        bottom - top if angle == 0 else right - left
+                    ))
+                    self.assertAlmostEqual(
+                        foot, offsets[size, 0], delta=0.021
+                    )
+        self.assertEqual(len(offsets), 12)
+
     def test_component_fields_use_compensated_outline_font(self):
         source_component = component("R1")
         source_component["reference_text"] = {

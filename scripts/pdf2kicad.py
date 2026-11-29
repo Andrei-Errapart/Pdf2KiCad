@@ -68,6 +68,9 @@ NO_CONNECT_COLOR = "#803f00"
 # uses an Arial-compatible outline font in the PDFs handled by this converter,
 # so divide the PDF em size before emitting a KiCad `(size ...)`.
 KICAD_OUTLINE_FONT_COMPENSATION = 1.4
+# KiCad draws the texts of a sheet this much farther up the page, whatever
+# their angle.
+KICAD_TEXT_LIFT = 0.25
 ORCAD_TEXT_FACE = "Arial"
 PIN_LENGTH = 2.54
 PIN_TEXT_SIZE = 1.27
@@ -5882,15 +5885,20 @@ def _graphic_text(factory, transform, text) -> str:
         / KICAD_OUTLINE_FONT_COMPENSATION,
     )
     angle = int(round(text.get("angle", 0))) % 360
+    if angle in (180, 270):
+        # KiCad keeps texts upright: it reads these as 0 and 90.
+        angle -= 180
+    # KiCad draws a text above its point, also by the lift.  From this much
+    # below its box it comes to stand about on the PDF's baseline.
     nudge = 0.2 * size
     if angle == 0:
         y += nudge
     elif angle == 90:
-        x += nudge
-    elif angle == 180:
-        y -= nudge
-    elif angle == 270:
-        x -= nudge
+        # A vertical text stands on the right side of its box, and the lift
+        # takes it along its baseline instead of off it.
+        x, _ = transform.xy(text["x1"], text["y1"])
+        x += nudge - KICAD_TEXT_LIFT
+        y += KICAD_TEXT_LIFT
     style_part = _text_font_style(text)
     return (
         f'\t(text "{_esc(text["text"])}"\n'
