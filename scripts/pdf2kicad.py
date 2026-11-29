@@ -3237,18 +3237,25 @@ def decode_junctions(
     wires: list[dict],
     consumed_curves: set[int],
 ) -> list[tuple[float, float]]:
-    """Replace Capture's filled red PDF dots with native KiCad junctions."""
+    """Replace Capture's filled red PDF dots with native KiCad junctions.
+
+    Altium's are red by now too, except those in its accent color.  That one
+    is the color of power ports and other round art as well, so it is kept,
+    and only a dot that wires meet inside is a junction.  Dimmed art is drawn
+    in the accent color by now, but its fill is still dimmed.
+    """
+    colors = {JUNCTION_COLOR}
+    if page.get("flavor") == "altium":
+        colors.add(pdf_dump.ALTIUM_ACCENT_COLOR)
     eligible = []
     for index, curve in enumerate(page.get("curves", [])):
-        if (
-            curve.get("color") != JUNCTION_COLOR
-            or curve.get("fill") != JUNCTION_COLOR
-        ):
+        color = curve.get("color")
+        if color not in colors or curve.get("fill") != color:
             continue
         bbox = _curve_bbox(curve)
         if max(bbox["x1"] - bbox["x0"], bbox["y1"] - bbox["y0"]) > 1.0:
             continue
-        eligible.append((index, bbox))
+        eligible.append((index, bbox, color))
 
     parent = list(range(len(eligible)))
 
@@ -3274,7 +3281,10 @@ def decode_junctions(
             second_bbox = eligible[second][1]
             if second_bbox["x0"] > first_bbox["x1"] + 0.06:
                 break
-            if _bboxes_touch(first_bbox, second_bbox, 0.06):
+            if (
+                eligible[first][2] == eligible[second][2]
+                and _bboxes_touch(first_bbox, second_bbox, 0.06)
+            ):
                 union(first, second)
 
     groups = {}
@@ -3310,11 +3320,14 @@ def decode_junctions(
             (bbox["x0"] + bbox["x1"]) / 2,
             (bbox["y0"] + bbox["y1"]) / 2,
         )
+        reach = max(width, height) * (
+            0.8 if eligible[group[0]][2] == JUNCTION_COLOR else 0.5
+        )
         candidates = sorted(
             (
                 (_distance(center, endpoint), endpoint)
                 for endpoint in endpoints
-                if _distance(center, endpoint) <= max(width, height) * 0.8
+                if _distance(center, endpoint) <= reach
             ),
             key=lambda candidate: candidate[0],
         )

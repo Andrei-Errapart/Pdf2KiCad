@@ -128,8 +128,9 @@ Everything not attributed below is invented:
   "pdf2kicad: take the wire at the baseline of rotated Altium net labels"
   (IO18 and IO19), "pdf2kicad: keep both pins of crystals drawn in
   separate pieces" (Y1), "pdf2kicad: take an Altium power port's name
-  from where it is printed" (5V, GND, USBVCC and D1.1) and "pdf2kicad:
-  take Altium net labels drawn on bare pins" (J2 to J5);
+  from where it is printed" (5V, GND, USBVCC and D1.1), "pdf2kicad:
+  take Altium net labels drawn on bare pins" (J2 to J5) and "pdf2kicad:
+  take Altium junction dots in the accent color" (D1.1);
   beads Pdf2KiCad-4ba, -0yo, -vqz, -9dt, -9vk, -7o0, -bt4, -h8s, -0ly and
   -d2u; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts

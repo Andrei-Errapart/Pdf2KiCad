@@ -57,6 +57,7 @@ ALTIUM_GRAPHIC_COLOR = "#0000ff"
 ALTIUM_BODY_FILL = "#ffffb0"
 ALTIUM_ACCENT_COLOR = "#800000"  # body outlines, power glyphs, net labels
 # Blue-gray by default; navy where the scheme gives junctions the wire color.
+# Where it gives them the accent color, that color alone does not tell them.
 ALTIUM_JUNCTION_FILLS = ("#4b4b94", "#4c4c94", ALTIUM_WIRE_COLOR)
 ALTIUM_NOERC_COLOR = "#ff0000"
 ALTIUM_TEXT_COLOR = "#000080"  # designators, values, comments

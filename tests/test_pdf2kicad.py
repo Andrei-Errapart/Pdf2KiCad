@@ -6061,6 +6061,197 @@ class AltiumWireHopTests(unittest.TestCase):
         )
 
 
+class AltiumAccentJunctionTests(unittest.TestCase):
+    """Junction dots drawn in the color of outlines and power ports."""
+
+    ACCENT = "#800000"
+    JOINT = (62.5, 45.0)
+    PASSING = (50.0, 45.0, 75.0, 45.0)
+    LEFT = (50.0, 45.0, 62.5, 45.0)
+    RIGHT = (62.5, 45.0, 75.0, 45.0)
+    ABOVE = (62.5, 35.0, 62.5, 45.0)
+    BELOW = (62.5, 45.0, 62.5, 55.0)
+
+    def dot(self, dx=0.0, dy=0.0, radius=0.4, color=ACCENT, fill=None):
+        return circle_curves(self.JOINT[0] + dx, self.JOINT[1] + dy, radius,
+                             color, fill or color, 0.254)
+
+    def page(self, wires, curves, lines=(), **other):
+        return altium_page(
+            lines=[altium_line("#000080", *drawn) for drawn in wires]
+            + list(lines),
+            curves=curves, **other,
+        )
+
+    @staticmethod
+    def rendered(page, semantic):
+        return pdf2kicad.render_page(
+            pdf2kicad.UuidFactory(b"accent-junction"), page, semantic,
+            pdf2kicad.coordinate_transform("A4"), "Accent junctions",
+            keep_graphics=True,
+        )
+
+    def assert_junction(self, page):
+        semantic = decode_altium_page(page)
+        self.assertEqual(semantic["junctions"], [self.JOINT])
+        self.assertEqual(semantic["semantic_curves"],
+                         set(range(len(page["curves"]))))
+        rendered = self.rendered(page, semantic)
+        self.assertEqual(rendered.count("(junction"), 1)
+        self.assertNotIn("(polyline", rendered)
+
+    def assert_graphic(self, page, color=ACCENT):
+        drawn = [copy.deepcopy(curve["points"]) for curve in page["curves"]]
+        semantic = decode_altium_page(page)
+        self.assertEqual(semantic["junctions"], [])
+        self.assertEqual(semantic["semantic_curves"], set())
+        self.assertEqual([curve["points"] for curve in page["curves"]], drawn)
+        rendered = self.rendered(page, semantic)
+        self.assertNotIn("(junction", rendered)
+        self.assertEqual(
+            rendered.count(f"(color {pdf2kicad._rgba(color)})"), len(drawn)
+        )
+
+    def test_dot_that_joins_wires_is_a_junction(self):
+        for name, wires in {
+            "T, the wire passes": (self.PASSING, self.BELOW),
+            "T, all wires end": (self.LEFT, self.RIGHT, self.ABOVE),
+            "crossing, one wire passes":
+                (self.PASSING, self.ABOVE, self.BELOW),
+            "crossing, all wires end":
+                (self.LEFT, self.RIGHT, self.ABOVE, self.BELOW),
+        }.items():
+            for shifted in (False, True):
+                with self.subTest(name, shifted=shifted):
+                    page = self.page(wires, self.dot())
+                    if shifted:
+                        shift_page_colors(page)
+                    self.assert_junction(page)
+
+    def test_dot_a_step_of_the_driver_off_the_joint(self):
+        # Printed at 0.78 with steps of 0.1 mm, one to the left and up.
+        self.assert_junction(self.page(
+            (self.PASSING, self.BELOW), self.dot(-0.13, -0.13, radius=0.38)
+        ))
+
+    def test_dot_on_a_page_printed_scaled_down(self):
+        page = self.page((self.PASSING, self.BELOW), self.dot())
+        for stroke in page["lines"]:
+            for key in ("x1", "y1", "x2", "y2", "width"):
+                stroke[key] /= 2
+        for curve in page["curves"]:
+            curve["width"] = 0.05
+            curve["points"] = [[x / 2, y / 2] for x, y in curve["points"]]
+        pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(0.5))
+        # Drawn that thin it is taken for a hairline, as all in its color.
+        self.assertEqual({curve["width"] for curve in page["curves"]},
+                         {pdf_dump.ALTIUM_HAIRLINE_MM})
+        self.assert_junction(page)
+
+    def test_other_round_art_in_the_accent_color_stays(self):
+        tee = (self.PASSING, self.BELOW)
+        for name, wires, curves in (
+            ("beside the wires", tee, self.dot(0.42, -0.42)),
+            ("no wires", (), self.dot()),
+            ("on a wire", (self.PASSING,), self.dot()),
+            ("on a wire's end", (self.LEFT,), self.dot()),
+            ("on a corner", (self.LEFT, self.BELOW), self.dot()),
+            ("not filled", tee,
+             circle_curves(*self.JOINT, 0.4, self.ACCENT, None, 0.254)),
+            ("filled in another color", tee, self.dot(fill="#ffff80")),
+            ("large", tee, self.dot(radius=0.762)),
+        ):
+            for shifted in (False, True):
+                with self.subTest(name, shifted=shifted):
+                    page = self.page(wires, copy.deepcopy(curves))
+                    if shifted:
+                        shift_page_colors(page)
+                    self.assert_graphic(page)
+
+    def test_dimmed_dot_is_no_junction(self):
+        # A dot of a not-fitted part.
+        for shifted in (False, True):
+            with self.subTest(shifted=shifted):
+                page = self.page((self.PASSING, self.BELOW),
+                                 self.dot(color="#d0a2a2"))
+                if shifted:
+                    shift_page_colors(page)
+                self.assert_graphic(page, "#d0a2a2")
+
+    def test_mark_on_a_body_beside_joined_wires_stays(self):
+        # A pin-1 mark by a pin so short that its wires join beside it.
+        x, y = self.JOINT
+        page = self.page(
+            (self.RIGHT, self.ABOVE, self.BELOW), self.dot(-0.45, -0.4),
+            lines=body_fill_lines(x - 5.0, y - 1.27, x, y + 1.27),
+        )
+        self.assert_graphic(page)
+        self.assertEqual(len(page["altium_body_boxes"]), 1)
+
+    def test_filled_circle_of_a_power_port_stays_its_glyph(self):
+        # The port stands on a wire of its own, its circle beside a T.
+        x, y = self.JOINT[0] - 0.6, self.JOINT[1]
+        for radius in (0.51, 0.762):
+            with self.subTest(radius=radius):
+                hot = (x, y + radius + 1.27)
+                page = self.page(
+                    (self.RIGHT, self.ABOVE, self.BELOW,
+                     (*hot, hot[0] - 12.0, hot[1])),
+                    circle_curves(x, y, radius, self.ACCENT, self.ACCENT,
+                                  0.254),
+                    lines=[altium_line(self.ACCENT, *hot, x, y + radius)],
+                    texts=[altium_text("3.1V", x - 2.1, y - radius - 2.78,
+                                       x + 2.1, y - radius - 0.5,
+                                       self.ACCENT)],
+                )
+                semantic = decode_altium_page(page)
+                self.assertEqual(semantic["junctions"], [])
+                (port,) = semantic["power_ports"]
+                self.assertEqual((port["name"], port["glyph"]),
+                                 ("3.1V", "supply"))
+                self.assertEqual(semantic["semantic_curves"], {0, 1, 2, 3})
+
+    def test_dot_at_the_foot_of_a_power_port_is_not_its_circle(self):
+        x, y = self.JOINT
+        page = self.page(
+            (self.PASSING, self.ABOVE), self.dot(),
+            lines=[
+                altium_line(self.ACCENT, x, y, x, y + 2.54),
+                altium_line(self.ACCENT, x - 1.27, y + 2.54, x + 1.27,
+                            y + 2.54),
+            ],
+            texts=[altium_text("GND", x - 2.0, y + 3.0, x + 2.0, y + 5.28,
+                               self.ACCENT)],
+        )
+        semantic = decode_altium_page(page)
+        self.assertEqual(semantic["junctions"], [self.JOINT])
+        (port,) = semantic["power_ports"]
+        self.assertEqual((port["point"], port["glyph"], port["angle"]),
+                         (self.JOINT, "ground", 0))
+
+    def test_navy_dot_and_accent_art_do_not_mix(self):
+        navy = self.dot(radius=0.5, color="#000080")
+        wires = (self.PASSING, self.BELOW)
+        with self.subTest("a circle touches the navy dot"):
+            page = self.page(wires, navy + self.dot(1.1, 0.0, radius=0.6))
+            semantic = decode_altium_page(page)
+            self.assertEqual(semantic["junctions"], [self.JOINT])
+            self.assertEqual(semantic["semantic_curves"], {0, 1, 2, 3})
+        with self.subTest("two dots on one joint"):
+            self.assert_junction(self.page(wires, navy + self.dot()))
+
+    def test_accent_dot_means_nothing_on_an_orcad_page(self):
+        consumed = set()
+        self.assertEqual(
+            pdf2kicad.decode_junctions(
+                {"curves": self.dot()},
+                [wire(*self.PASSING), wire(*self.BELOW)], consumed,
+            ),
+            [],
+        )
+        self.assertEqual(consumed, set())
+
+
 class AltiumRepeatedNameTests(unittest.TestCase):
     def test_edge_to_edge_port_names_split(self):
         # Two 5 mm GND names printed end to end.
