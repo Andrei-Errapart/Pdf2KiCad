@@ -570,13 +570,13 @@ class AltiumPrintTests(_SyntheticSchematicChecks, unittest.TestCase):
     TOLERANCE = 6
     # What prints a driver rounded differ in, by their scale and its dpi: the
     # nets lost, those new, the counts of each sheet and how many strokes
-    # more are left drawn on it.  Rescaled strokes a step of 1/300 inch wide
-    # are too wide for the crosses of no-ERC markers, and at 0.5 for the
-    # outline of a port, whose name then is a label at the end of its wire.
+    # more are left drawn on it.  Hairlines, of which no-ERC markers and the
+    # outline of the port are drawn, are a step wide and the wires two or
+    # more.
     ROUNDED = {
-        (0.5, 300): ([], [], {"no_connects": 0}, (7, 2)),
+        (0.5, 300): ([], [], {}, (0, 0)),
         (0.5, 600): ([], [], {}, (0, 0)),
-        (0.733, 300): ([], [], {"no_connects": 0}, (2, 2)),
+        (0.733, 300): ([], [], {}, (0, 0)),
         (0.733, 600): ([], [], {}, (0, 0)),
     }
 
@@ -803,6 +803,18 @@ class AltiumPrintTests(_SyntheticSchematicChecks, unittest.TestCase):
                         self.assertEqual(page, {**full_page, **counts})
                         self.assert_wires_on_the_grid(sheet)
                         self.assert_strokes_left(sheet, full_sheet, more)
+
+    def test_no_connects_of_coarsely_rounded_prints_are_in_place(self):
+        _full_summary, full_sheets = self.full_size[False]
+        for scale in (0.733, 0.5):
+            _files, _summary, sheets = convert(
+                synthetic.altium_print_schematic((scale, scale), dpi=300)
+            )
+            for sheet, full_sheet in zip(sheets, full_sheets, strict=True):
+                with self.subTest(scale=scale, sheet=sheet.file_name):
+                    self.assertEqual(len(sheet.no_connects), 1)
+                    self.assert_near(sheet.no_connects,
+                                     full_sheet.no_connects, self.MOVED)
 
     @staticmethod
     def drawings(**printed):

@@ -2301,6 +2301,8 @@ PRINT_SCALE_RULE = "The print scale must be auto or a factor from 0.1 to 1."
 ALTIUM_BORDER_TOL = 0.1
 # Wire ends at fewer places than this on either axis do not show a grid.
 ALTIUM_MIN_GRID_ENDS = 12
+# The width that hairlines of a rescaled page get, about theirs at full size.
+ALTIUM_HAIRLINE_MM = 0.04
 
 
 @dataclass(frozen=True)
@@ -2433,22 +2435,32 @@ def _borders_near(
     return [] if _side_by_side(borders) else borders
 
 
-def _wire_ends(
-    page_data: dict, scale: float
-) -> tuple[list[float], list[float]]:
-    """The distinct x and y of the ends of wires printed at ``scale``."""
-    xs = set()
-    ys = set()
-    for line in page_data["lines"]:
+def _printed_wires(page_data: dict, scale: float) -> list[dict]:
+    """The lines of a page printed at ``scale`` that are wires.
+
+    The page is as extracted, its colors not yet snapped.
+    """
+    return [
+        line for line in page_data.get("lines", [])
         if (
             _snap_altium_color(line.get("color")) == ALTIUM_WIRE_COLOR
             and _is_solid(line)
             and not line.get("closed")
             and _is_axis_aligned(line)
             and float(line.get("width") or 0.0) >= 0.1 * scale
-        ):
-            xs.update((line["x1"], line["x2"]))
-            ys.update((line["y1"], line["y2"]))
+        )
+    ]
+
+
+def _wire_ends(
+    page_data: dict, scale: float
+) -> tuple[list[float], list[float]]:
+    """The distinct x and y of the ends of wires printed at ``scale``."""
+    xs = set()
+    ys = set()
+    for line in _printed_wires(page_data, scale):
+        xs.update((line["x1"], line["x2"]))
+        ys.update((line["y1"], line["y2"]))
     return sorted(xs), sorted(ys)
 
 
@@ -2583,6 +2595,14 @@ def rescale_altium_page(page_data: dict, printed: PrintScale) -> None:
     grows with the sheet.  The results are rounded as extraction rounds:
     wires are when they are decoded, and pins that were not would end beside
     them.
+
+    A printer driver draws no stroke thinner than one of its steps, which
+    divided by the scale is too thick for a no-ERC marker or the outline of a
+    port.  So what is drawn in the color of either, and much thinner than the
+    wires, becomes as thin as hairlines are at full size.  Where the wires
+    were drawn hardly thicker than hairlines nothing tells the two apart, and
+    all widths are only divided.  So are those of all other strokes, none of
+    which is recognized by being thin.
     """
     scale = printed.scale
     page_data["print_scale"] = scale
@@ -2595,12 +2615,31 @@ def rescale_altium_page(page_data: dict, printed: PrintScale) -> None:
             if record.get(key):
                 record[key] = round(record[key] / scale, digits)
 
+    # The most common width, not that of a few buses; of several the thinnest,
+    # as it makes the fewest strokes hairlines.
+    widths = [wire["width"] for wire in _printed_wires(page_data, scale)]
+    wire_width = max(sorted(set(widths)), key=widths.count, default=0.0)
+
+    def enlarge_width(stroke):
+        drawn = stroke.get("width") or 0.0
+        enlarge(stroke, "width")
+        # Power ports have the color of ports and can be half as wide as thick
+        # wires.  They are 0.254 mm wide at full size, so nothing from three
+        # quarters of that on is a hairline.
+        if (
+            0.0 < drawn <= 0.6 * wire_width
+            and stroke["width"] < 0.19
+            and _snap_altium_color(stroke.get("color"))
+            in (ALTIUM_NOERC_COLOR, ALTIUM_ACCENT_COLOR)
+        ):
+            stroke["width"] = ALTIUM_HAIRLINE_MM
+
     enlarge(page_data, "width", "height")
     for kind in ("lines", "curves", "rectangles", "texts",
                  "component_markers"):
         for primitive in page_data.get(kind, []):
-            enlarge(primitive, "x", "y", "x0", "y0", "x1", "y1", "x2", "y2",
-                    "width")
+            enlarge(primitive, "x", "y", "x0", "y0", "x1", "y1", "x2", "y2")
+            enlarge_width(primitive)
             enlarge(primitive, "size", digits=2)
             for key in ("points", "control_points"):
                 if key in primitive:

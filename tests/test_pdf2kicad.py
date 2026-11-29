@@ -9469,6 +9469,207 @@ class AltiumRescaleTests(unittest.TestCase):
                     for at, small_at in zip(pin[3:], small_pins[number][3:]):
                         self.assertAlmostEqual(small_at, at, delta=0.03)
 
+    @staticmethod
+    def rescaled_widths(scale, wires, strokes, color):
+        """The widths of a page's wires and of its other strokes, rescaled.
+
+        Of each width in ``strokes`` there are a line, a curve and a
+        rectangle of that color.  The page was printed at ``scale``.
+        """
+        page = altium_page(
+            lines=[
+                altium_line("#000080", 20.0, 10.0 + row, 40.0, 10.0 + row,
+                            width)
+                for row, width in enumerate(wires)
+            ] + [
+                altium_line(color, 50.0, 10.0, 51.0, 11.0, width)
+                for width in strokes
+            ],
+            curves=[
+                {"points": [[60.0, 10.0], [61.0, 11.0]], "color": color,
+                 "fill": None, "width": width}
+                for width in strokes
+            ],
+            rectangles=[
+                {"x0": 70.0, "y0": 10.0, "x1": 75.0, "y1": 12.0,
+                 "color": color, "fill": None, "width": width}
+                for width in strokes
+            ],
+        )
+        pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(scale))
+        widths = [line["width"] for line in page["lines"]]
+        return widths[:len(wires)], list(zip(
+            widths[len(wires):],
+            *([drawn["width"] for drawn in page[kind]]
+              for kind in ("curves", "rectangles")),
+            strict=True,
+        ))
+
+    # Of no-ERC markers and of the outlines of ports.
+    HAIRLINE_COLORS = ("#ff0000", "#800000")
+
+    def assert_widths(self, scale, wires, strokes, colors=HAIRLINE_COLORS):
+        """``wires`` and ``strokes`` are pairs of the widths as printed and
+        rescaled, the latter of strokes of each color that are no wires.
+        """
+        for color in colors:
+            with self.subTest(scale=scale, color=color):
+                self.assertEqual(
+                    self.rescaled_widths(
+                        scale, [printed for printed, _ in wires],
+                        [printed for printed, _ in strokes], color,
+                    ),
+                    ([width for _, width in wires],
+                     [(width,) * 3 for _, width in strokes]),
+                )
+
+    def test_strokes_of_one_step_are_hairlines(self):
+        # Steps of 1/300 inch; the wires are drawn with two of them.
+        for scale, width in ((0.733, 0.231), (0.5, 0.338)):
+            self.assert_widths(scale, [(0.169, width)] * 3,
+                               [(0.085, 0.04), (0.169, width)])
+
+    def test_hairlines_are_of_two_colors(self):
+        for scale, thin, width in ((0.733, 0.116, 0.231),
+                                   (0.5, 0.17, 0.338)):
+            wires = [(0.169, width)] * 3
+            # As a PDF/A converter prints the two.
+            self.assert_widths(scale, wires, [(0.085, 0.04)],
+                               ("#fe0000", "#810000"))
+            self.assert_widths(
+                scale, wires, [(0.085, thin), (0.03, round(0.03 / scale, 3))],
+                ("#000080", "#000081", "#000000", "#bebebe", "#bfbfbf",
+                 "#0000ff", "#4b4b94", "#d0a2a2", "#00ff00", "#ff00ff",
+                 "#808000", None),
+            )
+
+    def test_hairlines_are_thin_beside_the_wires(self):
+        self.assert_widths(0.9, [(0.2, 0.222)] * 3,
+                           [(0.12, 0.04), (0.121, 0.134), (0.001, 0.04)])
+
+    def test_hairlines_are_thin_at_full_size(self):
+        self.assert_widths(0.5, [(0.2, 0.4)] * 3, [(0.12, 0.24)])
+        self.assert_widths(0.8, [(0.3, 0.375)] * 3,
+                           [(0.151, 0.04), (0.152, 0.19), (0.153, 0.191)])
+
+    def test_pins_beside_thick_wires_are_no_hairlines(self):
+        # Nor are power ports, which have the color of hairlines.
+        self.assert_widths(0.733, [(0.372, 0.508)] * 3, [(0.186, 0.254)],
+                           ("#000000", *self.HAIRLINE_COLORS))
+        page = self.box_part(0.733, 0.508)
+        pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(0.733))
+        self.assertEqual(
+            {line["width"] for line in page["lines"]}, {0.254, 0.508}
+        )
+        (part,) = decode_altium_page(page)["components"]
+        self.assertEqual(len(part["pins"]), 12)
+
+    def test_thin_wires_are_no_hairlines(self):
+        # 4 mil, the thinnest of Altium's line widths.
+        self.assert_widths(0.733, [(0.074, 0.101)] * 3,
+                           [(0.074, 0.101), (0.031, 0.04)])
+        page = self.box_part(0.733, 0.1016)
+        pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(0.733))
+        self.assertEqual(
+            {line["width"] for line in page["lines"]}, {0.254, 0.101}
+        )
+        self.assertEqual(len(decode_altium_page(page)["wires"]), 26)
+
+    def test_thin_wires_among_thicker_ones_are_no_hairlines(self):
+        for scale in (0.9, 0.733, 0.5):
+            page = self.box_part(scale, 0.254)
+            # The part's twelve wires come after the fourteen of the grid.
+            wires = [line for line in page["lines"]
+                     if line["color"] == "#000080"]
+            for wire in wires[14:]:
+                wire["width"] = round(0.1016 * scale, 3)
+            pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(scale))
+            with self.subTest(scale=scale):
+                self.assertEqual(len(decode_altium_page(page)["wires"]), 26)
+
+    def test_pins_of_one_step_are_no_hairlines(self):
+        # 0.508 mm wires are three steps of 1/300 inch, 0.254 mm pins one.
+        page = self.box_part(0.47, 0.508)
+        for line in page["lines"]:
+            line["width"] = 0.254 if line["color"] == "#000080" else 0.085
+        pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(0.47))
+        (part,) = decode_altium_page(page)["components"]
+        self.assertEqual(len(part["pins"]), 12)
+
+    def test_no_hairlines_where_wires_are_one_step_wide_too(self):
+        for scale, width in ((0.733, 0.116), (0.5, 0.17)):
+            self.assert_widths(scale, [(0.085, width)] * 3, [(0.085, width)])
+
+    def test_no_hairlines_without_wires(self):
+        self.assert_widths(0.5, [], [(0.085, 0.17), (0.02, 0.04),
+                                     (0.005, 0.01), (0.169, 0.338)])
+
+    def test_widths_of_nothing_are_no_hairlines(self):
+        self.assert_widths(0.5, [(0.2, 0.4)] * 3, [(0, 0), (None, None)])
+        page = altium_page(
+            lines=altium_wires([20.0, 40.0], [20.0, 40.0], width=0.2),
+            curves=[{"points": [[1.0, 2.0], [3.0, 4.0]],
+                     "color": "#800000"}],
+            rectangles=[{"x0": 1.0, "y0": 2.0, "x1": 8.0, "y1": 6.0,
+                         "color": "#800000"}],
+        )
+        bare = altium_line("#ff0000", 10.0, 30.0, 11.0, 31.0)
+        del bare["width"]
+        page["lines"].append(bare)
+        pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(0.5))
+        for drawn in (bare, *page["curves"], *page["rectangles"]):
+            self.assertNotIn("width", drawn)
+
+    def test_hairlines_go_by_the_most_common_width_of_the_wires(self):
+        # A bus of 0.762 mm is drawn 0.559 wide.  The most common width is
+        # not the mean, nor with more of the others the one in the middle.
+        strokes = [(0.111, 0.04), (0.121, 0.165)]
+        wires = [(0.559, 0.763)] * 3 + [(0.186, 0.254)] * 4
+        self.assert_widths(0.733, wires, strokes)
+        wires += [(0.3, 0.409)] * 2
+        self.assert_widths(0.733, wires, strokes)
+        self.assert_widths(0.733, wires[::-1], strokes)
+        wires = [(0.2, 0.222)] * 3 + [(0.25, 0.278)] * 2 + [(0.3, 0.333)] * 4
+        strokes = [(0.16, 0.04), (0.17, 0.04), (0.172, 0.191)]
+        self.assert_widths(0.9, wires, strokes)
+        self.assert_widths(0.9, wires[::-1], strokes)
+
+    def test_hairlines_go_by_the_thinner_of_two_common_widths(self):
+        wires = [(0.3, 0.333), (0.2, 0.222)] * 2
+        for drawn in (wires, wires[::-1]):
+            self.assert_widths(0.9, drawn, [(0.12, 0.04), (0.121, 0.134)])
+
+    def test_hairlines_go_by_the_wires_that_show_the_grid(self):
+        # Printed at 0.5, where a wire is at least 0.05 mm wide.
+        for wire, changes in (
+            (True, {}), (True, {"color": "#000081"}),
+            (True, {"y2": 20.08}), (False, {"y2": 20.09}),
+            (True, {"width": 0.05}), (False, {"width": 0.049}),
+            (False, {"dashed": True}), (False, {"closed": True}),
+            (False, {"color": "#000000"}), (False, {"width": 0}),
+            (False, {"width": None}),
+        ):
+            page = altium_page(lines=[
+                {**altium_line("#000080", 20.0, 20.0, 40.0, 20.0, 0.169),
+                 **changes},
+                altium_line("#ff0000", 50.0, 50.0, 51.0, 51.0, 0.025),
+            ])
+            ends = pdf_dump._wire_ends(page, 0.5)
+            pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(0.5))
+            with self.subTest(**changes):
+                self.assertEqual(all(ends), wire)
+                self.assertEqual(page["lines"][1]["width"],
+                                 0.04 if wire else 0.05)
+
+    def test_hairlines_of_a_full_size_page_stay(self):
+        page = altium_page(lines=[
+            *altium_wires([20.0, 40.0], [20.0, 40.0]),
+            altium_line("#ff0000", 50.0, 50.0, 52.0, 52.0, 0.085),
+        ])
+        before = copy.deepcopy(page)
+        pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale())
+        self.assertEqual(page, {**before, "print_scale": 1.0})
+
     def titleblock_texts(self, style, paper, designators):
         """Which of ``designators``, name to sheet position, are in the title
         block of a sheet printed at 0.5 in an A4 page's bottom right corner.
