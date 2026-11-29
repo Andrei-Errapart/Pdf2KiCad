@@ -62,10 +62,12 @@ Everything not attributed below is invented:
   from a pinless box" (U1), "pdf_dump: keep the pins of not-fitted
   Altium parts with a rectangle body" (J3, J4, U4 and U6), "pdf2kicad:
   take Altium designators off the prefix list" (JB1, LOGO1 and RoHS1),
-  "pdf2kicad: keep passives connected with --kicad-rcl" (PROG_B) and
-  "pdf2kicad: keep the scale of Altium sheets on every paper";
+  "pdf2kicad: keep passives connected with --kicad-rcl" (PROG_B),
+  "pdf2kicad: keep the scale of Altium sheets on every paper" and
+  "pdf2kicad: take an Altium power port's name from where it is printed";
   beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
-  -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz, -5bh, -zqh, -zau and -t05;
+  -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz, -5bh, -zqh, -zau,
+  -t05 and -0ly;
   the design document `doc/specs/2026-11-29-altium-print-scale-design.md`;
   the drawing counts quoted in `README.md`.
 
@@ -85,7 +87,7 @@ Everything not attributed below is invented:
   "pdf2kicad: keep the scale of Altium sheets on every paper";
   beads Pdf2KiCad-90z and -01x (the not-fitted R23/R24 on page 9), -9i6
   (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
-  -1ul, -7tl, -vqz, -5bh, -zqh, -rq5, -w3f and -zau; the design document
+  -1ul, -7tl, -vqz, -5bh, -zqh, -rq5, -w3f, -zau and -0ly; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`.
 
 ### WeAct STM32G474 core board V10, WeAct Studio
@@ -105,7 +107,7 @@ Everything not attributed below is invented:
   passives connected with --kicad-rcl" and "pdf2kicad: keep both pins of
   crystals drawn in separate pieces" (X1); beads
   Pdf2KiCad-4ic (dual-row header numbering), -gvs, -sxq, -0yo, -xyc,
-  -vqz, -506, -9dt and -om9; the design document
+  -vqz, -506, -9dt, -om9 and -9ji; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts
   quoted in `README.md`.
 
@@ -122,9 +124,11 @@ Everything not attributed below is invented:
   PDF/A", "pdf_dump: recognize Altium PDFs without metadata by their
   colors", "pdf2kicad: keep passives connected with --kicad-rcl",
   "pdf2kicad: take the wire at the baseline of rotated Altium net labels"
-  (IO18 and IO19) and "pdf2kicad: keep both pins of crystals drawn in
-  separate pieces" (Y1);
-  beads Pdf2KiCad-4ba, -0yo, -vqz, -9dt, -9vk and -7o0; the design document
+  (IO18 and IO19), "pdf2kicad: keep both pins of crystals drawn in
+  separate pieces" (Y1) and "pdf2kicad: take an Altium power port's name
+  from where it is printed" (5V, GND, USBVCC and D1.1);
+  beads Pdf2KiCad-4ba, -0yo, -vqz, -9dt, -9vk, -7o0, -bt4, -h8s and -0ly; the
+  design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts
   quoted in `README.md`.
 

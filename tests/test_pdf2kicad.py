@@ -5764,6 +5764,444 @@ class AltiumPowerPortTests(unittest.TestCase):
         )
 
 
+class AltiumPortNamePlacementTests(unittest.TestCase):
+    """Power ports beside each other's names and beside net labels.
+
+    The fixtures are given at full size and decoded at full size and smaller.
+    """
+
+    SCALES = (1.0, 0.78)
+    AWAY = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
+
+    def bar(self, x, y, direction, along, half):
+        """A stroke across the stem of a port at ``x, y``."""
+        dx, dy = self.AWAY[direction]
+        x, y = x + along * dx, y + along * dy
+        return altium_line("#800000", x - half * dy, y - half * dx,
+                           x + half * dy, y + half * dx)
+
+    def port(self, x, y, direction, bars=((2.54, 1.27),)):
+        """A 2.54 mm stem, and a stroke across it per distance and half
+        length in ``bars``."""
+        dx, dy = self.AWAY[direction]
+        return [
+            *(self.bar(x, y, direction, *bar) for bar in bars),
+            altium_line("#800000", x, y, x + 2.54 * dx, y + 2.54 * dy),
+        ]
+
+    GROUND_BARS = ((2.54, 2.54), (3.302, 1.78), (4.064, 1.02), (4.826, 0.25))
+
+    def name(self, text, x, y, direction, width, height, start):
+        """A name centred on the stem of a port at ``x, y``, its near side
+        ``start`` away from that point."""
+        dx, dy = self.AWAY[direction]
+        along = start + (width if dx else height) / 2
+        x, y = x + along * dx, y + along * dy
+        return (text, x - width / 2, y - height / 2,
+                x + width / 2, y + height / 2)
+
+    def decode(self, scale, lines, names, wires=(), pins=()):
+        """The names of the ports by hotpoint, and the labels with the points
+        they are put on."""
+        page = altium_page(
+            lines=[
+                altium_line(line["color"],
+                            *(round(line[key] * scale, 3)
+                              for key in ("x1", "y1", "x2", "y2")))
+                for line in lines
+            ],
+            texts=[
+                altium_text(text, *(round(value * scale, 3) for value in box),
+                            "#800000", size=2.28 * scale)
+                for text, *box in names
+            ],
+        )
+        wires = [wire(*(value * scale for value in ends)) for ends in wires]
+        components = [{"pins": [
+            {"hot": {"x": x * scale, "y": y * scale}} for x, y in pins
+        ]}]
+        consumed_texts = set()
+        ports = pdf2kicad.decode_power_ports_altium(
+            page, wires, components, consumed_texts, set(), set()
+        )
+        labels = pdf2kicad.decode_net_labels_altium(page, wires,
+                                                    consumed_texts)
+        return (
+            {tuple(round(value / scale, 2) for value in port["point"]):
+             port["name"] for port in ports},
+            {label["name"]:
+             tuple(round(value / scale, 2) for value in label["point"])
+             for label in labels},
+        )
+
+    def test_ports_on_neighbouring_rows(self):
+        # The wire on the next row is within label reach of the near name's
+        # edge, and one name is printed a little closer to the bars than the
+        # other.  On the row under the ports, a label on the bare pin overlaps
+        # the lower stem.
+        for side in ("left", "right"):
+            for wire_row, near, far in ((60.0, 62.54, 65.08),
+                                        (67.62, 65.08, 62.54)):
+                for gaps in ((2.89, 3.02), (3.02, 2.89)):
+                    for scale in self.SCALES:
+                        for height in (2.6, 3.0):
+                            with self.subTest(
+                                    side=side, wire_row=wire_row, gaps=gaps,
+                                    scale=scale, height=height):
+                                self.check_neighbouring_rows(
+                                    side, wire_row, near, far, gaps, height,
+                                    scale,
+                                )
+
+    def check_neighbouring_rows(self, side, wire_row, near, far, gaps, height,
+                                scale):
+        x, dx = 120.0, self.AWAY[side][0]
+        label = x + 20.0 * dx
+        names = [
+            self.name("2V8", x, far, side, 4.2, height, gaps[0]),
+            self.name("VSS", x, near, side, 5.0, height, gaps[1]),
+            ("VPUMP", label - 4.0, wire_row - 2.4, label + 4.0,
+             wire_row + 0.1),
+        ]
+        if wire_row < near:
+            label = x - 2.5 * dx
+            names.append(("TRIM", label - 2.6, 67.97 - height, label + 2.6,
+                          67.97))
+        ports, labels = self.decode(
+            scale,
+            self.port(x, near, side) + self.port(x, far, side),
+            names,
+            wires=[(x, wire_row, x + 30.0 * dx, wire_row)],
+            pins=[(x, near), (x, far)],
+        )
+        self.assertEqual(ports, {(x, near): "VSS", (x, far): "2V8"})
+        self.assertEqual(labels, {"VPUMP": (
+            round(120.0 + 20.0 * dx - 4.0, 2), wire_row,
+        )})
+
+    def test_upright_ports_side_by_side(self):
+        # The wide name reaches past the end of the other port's bar, though
+        # its font prints it off centre, and a wire passes within label reach
+        # of the names' far edges, another one of the wide name's side.
+        for direction, (dx, dy) in self.AWAY.items():
+            if dx:
+                continue
+            for wide, narrow in ((60.0, 65.08), (65.08, 60.0)):
+                for scale in self.SCALES:
+                    with self.subTest(direction=direction, wide=wide,
+                                      scale=scale):
+                        beyond = 100.0 + 6.0 * dy
+                        centre, beside = (
+                            (59.2, 54.0) if wide < narrow else (65.88, 71.08)
+                        )
+                        ports, labels = self.decode(
+                            scale,
+                            self.port(60.0, 100.0, direction)
+                            + self.port(65.08, 100.0, direction),
+                            [self.name("VSS_PUMP", centre, 100.0, direction,
+                                       9.4, 2.6, 2.54),
+                             self.name("2V8", narrow, 100.0, direction,
+                                       4.2, 2.6, 2.6)],
+                            wires=[(40.0, beyond, 80.0, beyond),
+                                   (beside, 90.0, beside, 110.0)],
+                            pins=[(60.0, 100.0), (65.08, 100.0)],
+                        )
+                        self.assertEqual(ports, {
+                            (wide, 100.0): "VSS_PUMP",
+                            (narrow, 100.0): "2V8",
+                        })
+                        self.assertEqual(labels, {})
+
+    def test_overlapping_names_of_upright_ports(self):
+        # Each name is wide enough to be in the place of the other one, too.
+        for direction, (dx, dy) in self.AWAY.items():
+            if dx:
+                continue
+            for names in (("VSS_PUMP_LEFT", "VDD_PUMP_LEFT"),
+                          ("VDD_PUMP_LEFT", "VSS_PUMP_LEFT")):
+                for scale in self.SCALES:
+                    for step in (1, -1):
+                        with self.subTest(direction=direction, names=names,
+                                          scale=scale, step=step):
+                            ports, labels = self.decode(
+                                scale,
+                                self.port(60.0, 100.0, direction)
+                                + self.port(62.54, 100.0, direction),
+                                [self.name(name, x, 100.0, direction, 14.0,
+                                           2.5, start)
+                                 for name, x, start in zip(
+                                     names, (60.0, 62.54), (2.7, 2.6))
+                                 ][::step],
+                                pins=[(60.0, 100.0), (62.54, 100.0)],
+                            )
+                            self.assertEqual(ports, {
+                                (60.0, 100.0): names[0],
+                                (62.54, 100.0): names[1],
+                            })
+                            self.assertEqual(labels, {})
+
+    def test_names_between_two_ports_that_face_each_other(self):
+        for scale in self.SCALES:
+            with self.subTest(scale=scale):
+                ports, labels = self.decode(
+                    scale,
+                    self.port(60.0, 100.0, "up")
+                    + self.port(60.0, 89.6, "down"),
+                    [self.name("VSS", 60.0, 100.0, "up", 5.0, 2.6, 2.54),
+                     self.name("2V8", 60.0, 89.6, "down", 4.2, 2.6, 2.6)],
+                    pins=[(60.0, 100.0), (60.0, 89.6)],
+                )
+                self.assertEqual(
+                    ports, {(60.0, 100.0): "VSS", (60.0, 89.6): "2V8"},
+                )
+                self.assertEqual(labels, {})
+
+    def test_name_box_over_the_bar_of_an_upright_port(self):
+        # The font's tall box reaches 0.5 mm over the bar, and the corner of
+        # its baseline touches a wire passing the port.
+        for direction, (dx, dy) in self.AWAY.items():
+            if dx:
+                continue
+            for beside in (55.9, 64.1):
+                for scale in self.SCALES:
+                    with self.subTest(direction=direction, beside=beside,
+                                      scale=scale):
+                        ports, labels = self.decode(
+                            scale,
+                            self.port(60.0, 100.0, direction),
+                            [self.name("VPUMP_IN", 60.0, 100.0, direction,
+                                       8.0, 3.0, 2.04)],
+                            wires=[(beside, 90.0, beside, 110.0)],
+                            pins=[(60.0, 100.0)],
+                        )
+                        self.assertEqual(ports, {(60.0, 100.0): "VPUMP_IN"})
+                        self.assertEqual(labels, {})
+
+    def test_name_past_a_ground_of_separate_bars(self):
+        # Only the first bar touches the stem.  The name's baseline lies on
+        # a wire that passes it.
+        for direction, (dx, dy) in self.AWAY.items():
+            for scale in self.SCALES:
+                with self.subTest(direction=direction, scale=scale):
+                    start = 5.59 if dx else 5.2
+                    name = self.name("VSS", 60.0, 100.0, direction, 5.0, 2.5,
+                                     start)
+                    if dx:
+                        passing = (60.0 + 5.7 * dx, name[4],
+                                   60.0 + 30.0 * dx, name[4])
+                    else:
+                        passing = (name[3], 80.0, name[3], 120.0)
+                    ports, labels = self.decode(
+                        scale,
+                        self.port(60.0, 100.0, direction, self.GROUND_BARS),
+                        [name],
+                        wires=[passing],
+                        pins=[(60.0, 100.0)],
+                    )
+                    self.assertEqual(ports, {(60.0, 100.0): "VSS"})
+                    self.assertEqual(labels, {})
+
+    def test_ground_of_separate_bars_beside_a_bar_port(self):
+        # The first bar of the ground ends on the stem of the port one row
+        # on, at its far end or, if a wire leads to that port, at its near
+        # end; their names are on their own rows.
+        for side, (dx, dy) in self.AWAY.items():
+            if dy:
+                continue
+            for ground, rail in ((60.0, 62.54), (62.54, 60.0)):
+                for x in (120.0, 120.0 + 2.54 * dx):
+                    for step in (1, -1):
+                        for scale in self.SCALES:
+                            with self.subTest(side=side, ground=ground, x=x,
+                                              step=step, scale=scale):
+                                ports, labels = self.decode(
+                                    scale,
+                                    (self.port(120.0, ground, side,
+                                               self.GROUND_BARS)
+                                     + self.port(x, rail, side))[::step],
+                                    [self.name("VSS", 120.0, ground, side,
+                                               5.0, 2.5, 5.59),
+                                     self.name("2V8", x, rail, side, 4.2,
+                                               2.5, 3.04)],
+                                    wires=[(120.0, rail, x, rail)],
+                                    pins=[(120.0, 60.0), (120.0, 62.54)],
+                                )
+                                self.assertEqual(ports, {
+                                    (120.0, ground): "VSS", (x, rail): "2V8",
+                                })
+                                self.assertEqual(labels, {})
+
+    def test_port_on_a_pin_next_to_one_on_a_wire(self):
+        # The bars touch; one stem ends on a wire, the other on a bare pin.
+        for side, (dx, dy) in self.AWAY.items():
+            if dy:
+                continue
+            for wired, bare in ((62.54, 65.08), (65.08, 62.54)):
+                for scale in self.SCALES:
+                    with self.subTest(side=side, wired=wired, scale=scale):
+                        x, above = 120.0, 2 * bare - wired
+                        ports, labels = self.decode(
+                            scale,
+                            self.port(x, wired, side)
+                            + self.port(x, bare, side),
+                            [self.name("2V8", x, wired, side, 4.2, 2.6, 2.99),
+                             self.name("VSS", x, bare, side, 5.0, 2.6, 3.02)],
+                            wires=[(x - 10.0 * dx, wired, x, wired),
+                                   (x, above, x + 30.0 * dx, above)],
+                            pins=[(x - 10.0 * dx, wired), (x, bare)],
+                        )
+                        self.assertEqual(
+                            ports, {(x, wired): "2V8", (x, bare): "VSS"},
+                        )
+                        self.assertEqual(labels, {})
+
+    def test_label_beside_a_nameless_port_stays_a_label(self):
+        # The port points left at (60, 100), and down at (60, 97.46): its bar
+        # is at x 57.46, or at y 100.
+        cases = {
+            "on its wire, a row above":
+                ((48.0, 95.0, 57.0, 97.5), (30.0, 97.46, 60.0, 97.46)),
+            "on its wire, a row below":
+                ((48.0, 100.08, 57.0, 102.58), (30.0, 102.54, 60.0, 102.54)),
+            "under its wire, a row above":
+                ((48.0, 97.5, 57.0, 100.0), (30.0, 97.46, 60.0, 97.46)),
+            "at the end of its wire, a row below":
+                ((48.2, 101.29, 57.2, 103.79), (30.0, 102.54, 48.0, 102.54)),
+            "at the end of its wire, on the row":
+                ((48.2, 98.75, 55.4, 101.25), (30.0, 100.0, 48.0, 100.0)),
+            "at the far end of the port's wire":
+                ((62.2, 98.75, 69.4, 101.25), (60.0, 100.0, 62.0, 100.0)),
+        }
+        upright = {
+            "on its wire, 1 mm below":
+                ((55.5, 101.05, 64.5, 103.55), (40.0, 103.5, 80.0, 103.5)),
+            "under its wire, 1 mm below":
+                ((55.5, 101.05, 64.5, 103.55), (40.0, 101.0, 80.0, 101.0)),
+            "at the end of its wire":
+                ((55.5, 101.05, 64.5, 103.55), (40.0, 102.3, 55.4, 102.3)),
+            "on the wire beside it":
+                ((62.0, 98.0, 71.0, 100.5), (61.5, 100.5, 80.0, 100.5)),
+        }
+        for scale in self.SCALES:
+            for direction, hot, group in (("left", (60.0, 100.0), cases),
+                                          ("down", (60.0, 97.46), upright)):
+                for case, (box, ends) in group.items():
+                    with self.subTest(direction=direction, case=case,
+                                      scale=scale):
+                        ports, labels = self.decode(
+                            scale, self.port(*hot, direction),
+                            [("V_SENSE", *box)], wires=[ends], pins=[hot],
+                        )
+                        self.assertEqual(ports, {})
+                        self.assertEqual(
+                            {name: point[1] for name, point
+                             in labels.items()},
+                            {"V_SENSE": ends[1]},
+                        )
+
+    def test_label_on_the_next_pin_is_not_the_name_of_a_nameless_port(self):
+        # Printed on a bare pin, over the end of the port's stem.
+        for scale in self.SCALES:
+            with self.subTest(scale=scale):
+                ports, labels = self.decode(
+                    scale, self.port(60.0, 100.0, "left"),
+                    [("TRIM", 59.9, 99.8, 65.1, 102.8)],
+                    pins=[(60.0, 100.0), (60.0, 102.54)],
+                )
+                self.assertEqual((ports, labels), ({}, {}))
+
+    def test_stroke_along_a_wire_is_not_the_stem_of_a_port(self):
+        # A differential pair marker in the ports' colour, 0.5 mm above the
+        # wire: on a small print that is within reach of the wire.
+        for scale in (*self.SCALES, 0.6):
+            with self.subTest(scale=scale):
+                ports, labels = self.decode(
+                    scale,
+                    [altium_line("#800000", *ends) for ends in (
+                        (63.5, 99.0, 62.5, 99.0), (62.5, 99.0, 62.0, 99.5),
+                        (62.0, 99.5, 61.0, 99.5), (61.0, 99.5, 60.5, 99.0),
+                        (60.5, 99.0, 59.5, 99.0),
+                    )],
+                    [("V_SENSE", 50.0, 98.1, 59.0, 100.0)],
+                    wires=[(40.0, 100.0, 80.0, 100.0)],
+                )
+                self.assertEqual(ports, {})
+                self.assertEqual(labels, {"V_SENSE": (50.0, 100.0)})
+
+    def test_label_on_the_wire_of_a_named_port_stays_a_label(self):
+        # Also one with the name of the port.
+        for label in ("V_SENSE", "VSS"):
+            for direction, (dx, dy) in self.AWAY.items():
+                for scale in self.SCALES:
+                    with self.subTest(label=label, direction=direction,
+                                      scale=scale):
+                        # The wire runs up to the port from the left, or
+                        # turns off above or below it.
+                        x, y = 80.0, 100.0
+                        row = y if dx else y - 2.54 * dy
+                        start = x - 30.0 * dx if dx else 50.0
+                        wires = [(start, row, x, row), (x, row, x, y)]
+                        middle = x - 8.0 * dx if dx else 72.0
+                        ports, labels = self.decode(
+                            scale,
+                            self.port(x, y, direction),
+                            [(label, middle - 4.0, row - 2.45, middle + 4.0,
+                              row + 0.05),
+                             self.name("VSS", x, y, direction, 5.0, 2.5,
+                                       3.04 if dx else 2.6)],
+                            wires=wires[:1] if dx else wires,
+                        )
+                        self.assertEqual(ports, {(x, y): "VSS"})
+                        self.assertEqual(
+                            labels, {label: (middle - 4.0, row)},
+                        )
+
+    def test_ports_and_labels_of_a_connector(self):
+        # The header's pins from the top: a label on a wire, two ports, and a
+        # label on the bare pin.
+        for scale in self.SCALES:
+            with self.subTest(scale=scale):
+                lines, rectangles, texts = altium_header(
+                    "P4", "Header 5", x0=80.0, y0=100.0, pins=5,
+                )
+                x, rows = 90.2, [101.27 + 2.54 * row for row in range(5)]
+                lines += [
+                    altium_line("#000080", x, rows[0], 120.0, rows[0]),
+                    *self.port(x, rows[1], "right"),
+                    *self.port(x, rows[2], "right"),
+                ]
+                texts += [
+                    altium_text(text, *box, "#800000")
+                    for text, *box in (
+                        ("VPUMP", 105.0, rows[0] - 2.4, 113.0, rows[0] + 0.1),
+                        self.name("2V8", x, rows[2], "right", 4.2, 3.0, 2.89),
+                        self.name("VSS", x, rows[1], "right", 5.0, 3.0, 3.02),
+                        ("TRIM", 85.1, rows[3] - 2.65, 90.3, rows[3] + 0.35),
+                    )
+                ]
+                for item in lines + rectangles + texts:
+                    for key in ("x", "y", "x0", "y0", "x1", "y1", "x2", "y2",
+                                "size"):
+                        if key in item:
+                            item[key] = round(item[key] * scale, 3)
+                semantic = decode_altium_page(altium_page(
+                    lines=lines, rectangles=rectangles, texts=texts,
+                ))
+                (header,) = semantic["components"]
+                hots = {pin["number"]: (pin["hot"]["x"], pin["hot"]["y"])
+                        for pin in header["pins"]}
+                self.assertEqual(
+                    {port["point"]: port["name"]
+                     for port in semantic["power_ports"]},
+                    {hots["2"]: "VSS", hots["3"]: "2V8"},
+                )
+                self.assertEqual(
+                    [(label["name"], label["point"][1])
+                     for label in semantic["global_labels"]],
+                    [("VPUMP", hots["1"][1])],
+                )
+
+
 class AltiumWorksheetTests(unittest.TestCase):
     def test_title_block_fields(self):
         page = altium_page(texts=[

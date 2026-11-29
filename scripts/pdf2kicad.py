@@ -3571,13 +3571,12 @@ def decode_power_ports_altium(
             wire_hit = _point_on_any_wire(point, wires, 0.3)
             if wire_hit:
                 hits.append((wire_hit[0], wire_hit[1]))
-        if not hits:
-            hits = [
+                continue
+            hits.extend(
                 (_distance(point, pin), pin)
-                for point in glyph_points
                 for pin in pin_hots
                 if _distance(point, pin) <= 0.3
-            ]
+            )
         hots = []
         for _hit_distance, point in sorted(hits):
             if all(_distance(point, other) > 0.5 for other in hots):
@@ -3591,29 +3590,28 @@ def decode_power_ports_altium(
                 (hot, _power_glyph_at(records, group, hot)) for hot in hots
             )
 
-    # Share the names out nearest pair first, page-wide: a port's name may
-    # lie closer to a neighbouring glyph than that neighbour's own name.
+    # Only a text in the place of a port's name is one: those beside it are
+    # net labels or other ports' names, even when they are nearer.  A wide
+    # name can be in a neighbouring port's place too, so share the names out
+    # best placed first, page-wide.
     pairs = []
     for glyph_index, (hot, items) in enumerate(glyphs):
-        bbox = _bbox_union(*(records[item][3] for item in items))
+        ends = _power_glyph_ends(records, items, hot)
         for text_index, text in enumerate(page["texts"]):
             value = text.get("text", "").strip()
             if (
                 text.get("color") != accent
                 or _text_key(text) in consumed_texts
                 or not ALTIUM_NET_NAME_RE.match(value)
-                or (
-                    _altium_label_on_wire(text, wires)
-                    and not _placed_as_port_name(text, bbox, hot)
-                )
             ):
                 continue
-            distance = _bbox_distance(bbox, _text_bbox(text))
-            if distance <= 4.0:
-                pairs.append((distance, glyph_index, text_index))
+            for direction, end in ends:
+                miss = _port_name_miss(text, direction, end)
+                if miss is not None:
+                    pairs.append((miss, glyph_index, text_index))
     named = {}
     taken = set()
-    for _distance_to_text, glyph_index, text_index in sorted(pairs):
+    for _miss, glyph_index, text_index in sorted(pairs):
         if glyph_index not in named and text_index not in taken:
             named[glyph_index] = page["texts"][text_index]
             taken.add(text_index)
@@ -3670,48 +3668,81 @@ def decode_power_ports_altium(
     return ports
 
 
-def _altium_label_on_wire(text: dict, wires: list[dict]) -> bool:
-    """Whether an upright text's baseline lies on a wire, as a net label's
-    does; a power port's name stands clear of the wiring."""
-    if int(round(text.get("angle", 0))) % 360 != 0:
-        return False
-    bbox = _text_bbox(text)
-    baseline_points = [
-        (bbox["x0"], bbox["y1"]),
-        ((bbox["x0"] + bbox["x1"]) / 2, bbox["y1"]),
-        (bbox["x1"], bbox["y1"]),
-    ]
-    return _nearest_wire_point(baseline_points, wires, 0.3) is not None
+def _power_glyph_ends(records: list, items: list[int], hot) -> list[tuple]:
+    """The directions a power port may point in, and where its glyph then ends.
+
+    The stem is the stroke that starts at the hotpoint; a neighbouring port's
+    bar can end there too.  The glyph ends with the last stroke on the stem's
+    axis, also of a power ground, whose bars do not touch each other.
+    """
+    ends = []
+    for item in items:
+        if records[item][0] != "line":
+            continue
+        line = records[item][2]
+        near, far = sorted(
+            (_point(line, 1), _point(line, 2)),
+            key=lambda point: _distance(point, hot),
+        )
+        axis = 0 if abs(far[0] - hot[0]) >= abs(far[1] - hot[1]) else 1
+        if (
+            _distance(near, hot) > 0.3
+            # A stroke beside a wire, such as of a differential pair marker.
+            or abs(near[1 - axis] - hot[1 - axis]) > GEOM_TOL
+        ):
+            continue
+        along, across = ("x", "y") if axis == 0 else ("y", "x")
+        sign = 1 if far[axis] > hot[axis] else -1
+        strokes = sorted(
+            sorted((sign * bbox[along + "0"], sign * bbox[along + "1"]))
+            for _kind, _index, _stroke, bbox in records
+            if bbox[across + "0"] - 0.3
+            <= far[1 - axis]
+            <= bbox[across + "1"] + 0.3
+        )
+        # The bars of a power ground are 0.762 mm apart; a port that faces
+        # this one is at least a name's height away.
+        end = sign * far[axis]
+        for start, stop in strokes:
+            if start <= end + 1.2:
+                end = max(end, stop)
+        if axis == 0:
+            ends.append(("right" if sign > 0 else "left",
+                         (sign * end, far[1])))
+        else:
+            ends.append(("down" if sign > 0 else "up",
+                         (far[0], sign * end)))
+    return ends
 
 
-def _placed_as_port_name(text: dict, glyph_bbox: dict, hot) -> bool:
-    """Whether a text sits where Altium prints a power port's name.
+def _port_name_miss(text: dict, direction: str, end) -> float | None:
+    """How far off a power port's name is, or None for a text elsewhere.
 
-    The name is centred on the port's stem, just past the end of the glyph
-    away from the hotpoint.  A name placed there is the port's even when its
-    baseline happens to touch a wire passing under the port.
+    Altium prints the name centred on the port's stem, just past the end of
+    the glyph, which the room for descenders in the text's box may overlap.
+    A text in this place is the port's name even when its baseline touches a
+    wire; beside it, or behind the glyph, it is something else.
     """
     box = _text_bbox(text)
-    center = ((box["x0"] + box["x1"]) / 2, (box["y0"] + box["y1"]) / 2)
-    away = (
-        (glyph_bbox["x0"] + glyph_bbox["x1"]) / 2 - hot[0],
-        (glyph_bbox["y0"] + glyph_bbox["y1"]) / 2 - hot[1],
-    )
-    if abs(away[1]) >= abs(away[0]):
-        offset = abs(center[0] - hot[0])
-        extent = box["x1"] - box["x0"]
-        if away[1] > 0:
-            gap = box["y0"] - glyph_bbox["y1"]
-        else:
-            gap = glyph_bbox["y0"] - box["y1"]
+    width, height = box["x1"] - box["x0"], box["y1"] - box["y0"]
+    if direction in ("left", "right"):
+        length, extent = width, height
+        offset = abs((box["y0"] + box["y1"]) / 2 - end[1])
     else:
-        offset = abs(center[1] - hot[1])
-        extent = box["y1"] - box["y0"]
-        if away[0] > 0:
-            gap = box["x0"] - glyph_bbox["x1"]
-        else:
-            gap = glyph_bbox["x0"] - box["x1"]
-    return offset <= max(0.6, 0.2 * extent) and -0.1 <= gap <= 0.6
+        length, extent = height, width
+        offset = abs((box["x0"] + box["x1"]) / 2 - end[0])
+    gap = {
+        "left": end[0] - box["x1"],
+        "right": box["x0"] - end[0],
+        "up": end[1] - box["y1"],
+        "down": box["y0"] - end[1],
+    }[direction]
+    if (
+        offset > max(0.6, 0.2 * extent)
+        or not -0.25 * length <= gap <= 0.6 + 0.1 * length
+    ):
+        return None
+    return math.hypot(offset, gap)
 
 
 def _power_glyph_at(records: list, group: list[int], hot) -> list[int]:
