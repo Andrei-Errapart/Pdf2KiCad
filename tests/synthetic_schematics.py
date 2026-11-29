@@ -132,15 +132,52 @@ def _rgb(color: str | None) -> tuple[float, float, float] | None:
 
 
 class _Sheet:
-    """One PDF page; coordinates in millimetres from the top-left corner."""
+    """One PDF page; coordinates in millimetres from the top-left corner.
 
-    def __init__(self, document: fitz.Document, width=297.0, height=210.0):
+    A sheet can be printed smaller or larger than it is drawn: its corner is
+    then ``left`` and ``top`` millimetres from the page's, and everything on
+    it ``scale`` times as large.  A printer driver that works in ``dpi``
+    rounds the coordinates and widths of strokes and shapes on the page to
+    its steps, and draws none thinner than one; it leaves texts alone.
+    """
+
+    def __init__(
+        self, document: fitz.Document, width=297.0, height=210.0, *,
+        scale=1.0, left=0.0, top=0.0, dpi: int | None = None,
+    ):
         self.page = document.new_page(width=width * MM, height=height * MM)
+        self.scale = scale
+        self.left, self.top = left, top
+        self.dpi = dpi
+
+    def _rounded(self, points: float) -> float:
+        if self.dpi is None:
+            return points
+        return round(points * self.dpi / 72) * 72 / self.dpi
+
+    def _place(self, x, y) -> Point:
+        """Where a point of the sheet is on the page, in PDF points."""
+        return (
+            (self.left + x * self.scale) * MM,
+            (self.top + y * self.scale) * MM,
+        )
+
+    def _point(self, x, y) -> Point:
+        """Where a point of a stroke or shape is drawn."""
+        x, y = self._place(x, y)
+        return self._rounded(x), self._rounded(y)
+
+    def _length(self, length) -> float:
+        """A width or radius, in PDF points."""
+        points = length * self.scale * MM
+        if self.dpi is None:
+            return points
+        return max(self._rounded(points), 72 / self.dpi)
 
     def line(self, color: str, x1, y1, x2, y2, width=0.15) -> None:
         self.page.draw_line(
-            (x1 * MM, y1 * MM), (x2 * MM, y2 * MM),
-            color=_rgb(color), width=width * MM,
+            self._point(x1, y1), self._point(x2, y2),
+            color=_rgb(color), width=self._length(width),
         )
 
     def lines(self, color: str, points: list[Point], width=0.15) -> None:
@@ -150,24 +187,26 @@ class _Sheet:
 
     def rect(self, x0, y0, x1, y1, color=None, fill=None, width=0.15) -> None:
         self.page.draw_rect(
-            fitz.Rect(x0 * MM, y0 * MM, x1 * MM, y1 * MM),
+            fitz.Rect(*self._point(x0, y0), *self._point(x1, y1)),
             color=_rgb(color), fill=_rgb(fill),
-            width=width * MM if color else 0,
+            width=self._length(width) if color else 0,
         )
 
     def polygon(self, points: list[Point], color, fill, width) -> None:
         shape = self.page.new_shape()
-        shape.draw_polyline([(x * MM, y * MM) for x, y in points])
+        shape.draw_polyline([self._point(x, y) for x, y in points])
         shape.finish(
-            color=_rgb(color), fill=_rgb(fill), width=width * MM,
+            color=_rgb(color), fill=_rgb(fill), width=self._length(width),
             closePath=True,
         )
         shape.commit()
 
     def circle(self, cx, cy, radius, color, fill=None, width=0.05) -> None:
         shape = self.page.new_shape()
-        shape.draw_circle((cx * MM, cy * MM), radius * MM)
-        shape.finish(color=_rgb(color), fill=_rgb(fill), width=width * MM)
+        shape.draw_circle(self._point(cx, cy), self._length(radius))
+        shape.finish(
+            color=_rgb(color), fill=_rgb(fill), width=self._length(width)
+        )
         shape.commit()
 
     def hop(self, cx, cy, radius, color, width) -> None:
@@ -181,8 +220,10 @@ class _Sheet:
         )
         shape = self.page.new_shape()
         for quarter in quarters:
-            shape.draw_bezier(*[(x * MM, y * MM) for x, y in quarter])
-        shape.finish(color=_rgb(color), width=width * MM, closePath=False)
+            shape.draw_bezier(*[self._point(x, y) for x, y in quarter])
+        shape.finish(
+            color=_rgb(color), width=self._length(width), closePath=False
+        )
         shape.commit()
 
     @staticmethod
@@ -192,8 +233,9 @@ class _Sheet:
 
     def text(self, value: str, x, baseline, size, color=BLACK, font="helv"):
         self.page.insert_text(
-            (x * MM, baseline * MM), value,
-            fontsize=size * MM, fontname=font, color=_rgb(color),
+            self._place(x, baseline), value,
+            fontsize=size * self.scale * MM, fontname=font,
+            color=_rgb(color),
         )
 
     def text_at(
@@ -814,6 +856,157 @@ def _altium_no_erc(sheet: _Sheet, x: float, y: float) -> None:
                width=0.042)
 
 
+# The sizes Altium itself draws at: the sheet of its A4 style, whose corner
+# the coordinates of the helpers below start from, its default grid, and the
+# height of its default 10 pt texts.
+ALTIUM_SHEET = (292.1, 193.04)
+ALTIUM_GRID = 1.27
+ALTIUM_TEXT_SIZE = 2.28
+
+
+def _altium_print_text(
+    sheet: _Sheet, value: str, x: float, y: float, color=ALTIUM_TEXT, **place
+) -> None:
+    sheet.text_at(value, x, y, ALTIUM_TEXT_SIZE, color, "tiro", **place)
+
+
+def _altium_print_template(
+    sheet: _Sheet, fields: dict[str, str], border: bool
+) -> None:
+    """The two rectangles around the sheet and its title block, whose values
+    are in the font of the designators."""
+    thin = 0.042
+    width, height = ALTIUM_SHEET
+    if border:
+        for margin in (0.0, 5.08):
+            sheet.rect(margin, margin, width - margin, height - margin,
+                       color=BLACK, width=thin)
+    x0, y0, x1, y1 = 177.8, 170.18, width - 5.08, height - 5.08
+    for y in (y0, y0 + 7.62, y0 + 12.7):
+        sheet.line(BLACK, x0, y, x1, y, width=thin)
+    sheet.line(BLACK, x0, y0, x0, y1, width=thin)
+    sheet.line(BLACK, 238.76, y0 + 7.62, 238.76, y1, width=thin)
+    for label, key, x, value_x, baseline in (
+        ("Title:", "title", 179.07, 190.5, 175.26),
+        ("Number:", "document_number", 179.07, 190.5, 181.61),
+        ("Rev:", "revision", 240.03, 247.65, 181.61),
+        ("Date:", "date", 179.07, 190.5, 186.69),
+        ("Page", "sheet", 240.03, 247.65, 186.69),
+        ("of", "sheet_count", 254.0, 259.08, 186.69),
+    ):
+        _altium_print_text(sheet, label, x, baseline, BLACK)
+        _altium_print_text(sheet, fields[key], value_x, baseline)
+
+
+def _altium_print_box(
+    sheet: _Sheet,
+    designator: str,
+    comment: str,
+    body: tuple[float, float, float, float],
+    pins: list[tuple[str, str, Point]],
+) -> None:
+    """A library part with all its texts in Times, as they are by default."""
+    x0, y0, x1, y1 = body
+    sheet.rect(x0, y0, x1, y1, fill=ALTIUM_BODY_FILL)
+    sheet.rect(x0, y0, x1, y1, color=ALTIUM_ACCENT, width=0.254)
+    for number, name, (hx, hy) in pins:
+        if hx < x0 or hx > x1:
+            side = "left" if hx < x0 else "right"
+            edge = x0 if hx < x0 else x1
+            sheet.line(BLACK, hx, hy, edge, hy, width=0.254)
+            _altium_print_text(sheet, number, (hx + edge) / 2, hy - 0.2,
+                               BLACK, align="center", valign="bottom")
+            _altium_print_text(
+                sheet, name, edge + (1.27 if side == "left" else -1.27), hy,
+                BLACK, align=side, valign="middle",
+            )
+        else:
+            side = "top" if hy < y0 else "bottom"
+            edge = y0 if hy < y0 else y1
+            sheet.line(BLACK, hx, hy, hx, edge, width=0.254)
+            _altium_print_text(sheet, number, hx - 0.4, (hy + edge) / 2,
+                               BLACK, align="right", valign="middle")
+            _altium_print_text(
+                sheet, name, hx, edge + (0.6 if side == "top" else -0.6),
+                BLACK, align="center", valign=side,
+            )
+    _altium_print_text(sheet, designator, x0, y0 - 0.5, valign="bottom")
+    _altium_print_text(sheet, comment, x0, y1 + 0.5, valign="top")
+
+
+def _altium_print_resistor(
+    sheet: _Sheet, designator: str, value: str, hot: Point, vertical: bool
+) -> None:
+    """A box on 2.54 mm pins; ``hot`` is the left or top pin end, the other
+    pin ends 10.16 mm further on."""
+    x, y = hot
+    if vertical:
+        sheet.line(BLACK, x, y, x, y + 2.54, width=0.254)
+        sheet.line(BLACK, x, y + 7.62, x, y + 10.16, width=0.254)
+        box = (x - 1.016, y + 2.54, x + 1.016, y + 7.62)
+        _altium_print_text(sheet, designator, x + 1.8, y + 3.6,
+                           valign="middle")
+        _altium_print_text(sheet, value, x + 1.8, y + 6.6, valign="middle")
+    else:
+        sheet.line(BLACK, x, y, x + 2.54, y, width=0.254)
+        sheet.line(BLACK, x + 7.62, y, x + 10.16, y, width=0.254)
+        box = (x + 2.54, y - 1.016, x + 7.62, y + 1.016)
+        _altium_print_text(sheet, designator, x + 5.08, y - 1.3,
+                           align="center", valign="bottom")
+        _altium_print_text(sheet, value, x + 5.08, y + 1.3,
+                           align="center", valign="top")
+    x0, y0, x1, y1 = box
+    sheet.lines(ALTIUM_GRAPHIC, [(x0, y0), (x1, y0), (x1, y1), (x0, y1),
+                                 (x0, y0)], width=0.254)
+
+
+def _altium_print_capacitor(
+    sheet: _Sheet, designator: str, value: str, hot: Point
+) -> None:
+    """Two plates, upright; ``hot`` is the top pin end, the other pin ends
+    10.16 mm below."""
+    x, y = hot
+    for pin, plate in ((y, y + 4.572), (y + 10.16, y + 5.588)):
+        sheet.line(BLACK, x, pin, x, plate, width=0.254)
+        sheet.line(ALTIUM_GRAPHIC, x - 2.032, plate, x + 2.032, plate,
+                   width=0.254)
+    _altium_print_text(sheet, designator, x + 2.6, y + 3.6, valign="middle")
+    _altium_print_text(sheet, value, x + 2.6, y + 6.6, valign="middle")
+
+
+def _altium_print_ground(sheet: _Sheet, x: float, y: float) -> None:
+    """A GND bar port below its hot point (x, y)."""
+    sheet.line(ALTIUM_ACCENT, x, y, x, y + 2.54, width=0.254)
+    sheet.line(ALTIUM_ACCENT, x - 1.27, y + 2.54, x + 1.27, y + 2.54,
+               width=0.254)
+    _altium_print_text(sheet, "GND", x, y + 2.8, ALTIUM_ACCENT,
+                       align="center", valign="top")
+
+
+def _altium_print_supply(sheet: _Sheet, name: str, x: float, y: float):
+    """A circle-style supply port above its hot point (x, y)."""
+    sheet.line(ALTIUM_ACCENT, x, y, x, y - 2.54, width=0.254)
+    sheet.circle(x, y - 3.048, 0.508, ALTIUM_ACCENT, width=0.254)
+    _altium_print_text(sheet, name, x, y - 3.8, ALTIUM_ACCENT,
+                       align="center", valign="bottom")
+
+
+def _altium_print_label(sheet: _Sheet, name: str, x: float, wire_y: float):
+    """A net label whose baseline rests on a horizontal wire."""
+    _altium_print_text(sheet, name, x, wire_y - 0.2, ALTIUM_ACCENT,
+                       valign="bottom")
+
+
+def _altium_print_port(sheet: _Sheet, name: str, x: float, y: float) -> None:
+    """A right-pointing port whose left edge meets a wire end at (x, y)."""
+    sheet.polygon([
+        (x, y - 1.27), (x + 17.78, y - 1.27), (x + 19.05, y),
+        (x + 17.78, y + 1.27), (x, y + 1.27),
+    ], ALTIUM_ACCENT, ALTIUM_PORT_FILL, 0.042)
+    _altium_print_text(sheet, name, x + 1.27, y, ALTIUM_ACCENT,
+                       valign="middle")
+
+
 def altium_schematic() -> SyntheticSchematic:
     """A two-page Altium-style schematic, flat net-identifier scope.
 
@@ -945,8 +1138,213 @@ def altium_schematic() -> SyntheticSchematic:
     )
 
 
+def altium_print_schematic(
+    scales: tuple[float, float] = (1.0, 1.0),
+    page: tuple[float, float] = (297.0, 210.0),
+    align: tuple[float, float] = (0.5, 0.5),
+    dpi: int | None = None,
+    border: bool = True,
+) -> SyntheticSchematic:
+    """A two-page Altium-style schematic at Altium's own sizes, as printed.
+
+    Each sheet is printed at its scale of ``scales`` on a page of ``page``
+    millimetres, ``align`` of the free width and height away from the page's
+    top-left corner; ``dpi`` is as for ``_Sheet``, and ``border`` draws
+    the two rectangles around the sheet.  The points of the expected sheets
+    are in millimetres of the sheet at full size, from its own corner.
+
+    Sheet A: unit A of a dual amplifier U6, its input pulled up by R8 and
+    decoupled by C3, with R9 as its feedback; a controller U7 with a sense
+    net leaving by net label, an output leaving through a port, a no-ERC
+    marker, and R10 just above the title block.
+
+    Sheet B: unit B of U6 as a follower of the port's net, driving through
+    R11 a load U8 just above the title block, which has R12 on its output,
+    a no-ERC marker and the sense net; C4 stands to the left of the title
+    block.
+    """
+    document = fitz.open()
+    document.set_metadata({
+        "title": "Synthetic Altium Print",
+        "creator": "Altium Designer (synthetic schematic generator)",
+        "producer": "llPDFLib (synthetic schematic generator)",
+    })
+    common = {
+        "document_number": "SYN-ALT-0003",
+        "revision": "D",
+        "date": "2026-05-17",
+        "sheet_count": "2",
+    }
+
+    def new_sheet(fields: dict[str, str], scale: float) -> _Sheet:
+        width, height = ALTIUM_SHEET
+        sheet = _Sheet(
+            document, *page, scale=scale,
+            left=(page[0] - width * scale) * align[0],
+            top=(page[1] - height * scale) * align[1],
+            dpi=dpi,
+        )
+        _altium_print_template(sheet, fields, border)
+        return sheet
+
+    # Everything that connects lies on the grid; what follows counts its
+    # steps.
+    def at(x: int, y: int) -> Point:
+        return x * ALTIUM_GRID, y * ALTIUM_GRID
+
+    def body(x0: int, y0: int, x1: int, y1: int):
+        return (*at(x0, y0), *at(x1, y1))
+
+    def wire(sheet: _Sheet, *steps: tuple[int, int]) -> None:
+        _wire(sheet, ALTIUM_WIRE, [at(*step) for step in steps], width=0.254)
+
+    # Sheet A.
+    fields_a = {**common, "title": "Synthetic Print Sheet A", "sheet": "1"}
+    sheet = new_sheet(fields_a, scales[0])
+    _altium_print_box(sheet, "U6A", "SYN-DUAL", body(64, 50, 80, 62), [
+        ("1", "INP", at(60, 53)),
+        ("2", "INN", at(60, 59)),
+        ("3", "OUT", at(84, 56)),
+    ])
+    # Input: R8 pulls up, C3 hangs off a dotted T.
+    _altium_print_supply(sheet, "VSYN_2V5", *at(37, 28))
+    wire(sheet, (37, 28), (37, 31))
+    _altium_print_resistor(sheet, "R8", "56K", at(37, 31), vertical=True)
+    wire(sheet, (37, 39), (37, 53), (60, 53))
+    _altium_junction(sheet, *at(45, 53))
+    wire(sheet, (45, 53), (45, 57))
+    _altium_print_capacitor(sheet, "C3", "47n", at(45, 57))
+    wire(sheet, (45, 65), (45, 67))
+    _altium_print_ground(sheet, *at(45, 67))
+    _altium_print_label(sheet, "SYN_IN", *at(48, 53))
+    # Feedback: R9 under the body, a second dotted T on the output.
+    wire(sheet, (60, 59), (55, 59), (55, 71), (62, 71))
+    _altium_print_resistor(sheet, "R9", "390R", at(62, 71), vertical=False)
+    wire(sheet, (70, 71), (87, 71), (87, 56))
+    _altium_junction(sheet, *at(87, 56))
+    wire(sheet, (84, 56), (97, 56), (97, 53), (104, 53))
+    _altium_print_box(sheet, "U7", "SYN-CTL", body(108, 47, 126, 67), [
+        ("1", "EN", at(104, 53)),
+        ("2", "SNS", at(104, 61)),
+        ("3", "OUT", at(130, 53)),
+        ("4", "AUX", at(130, 61)),
+        ("5", "VDD", at(121, 45)),
+        ("6", "VSS", at(121, 71)),
+        ("7", "NC", at(128, 57)),
+    ])
+    wire(sheet, (121, 45), (121, 41))
+    _altium_print_supply(sheet, "VSYN_2V5", *at(121, 41))
+    wire(sheet, (121, 71), (121, 74))
+    _altium_print_ground(sheet, *at(121, 74))
+    _altium_no_erc(sheet, *at(128, 57))
+    wire(sheet, (91, 61), (104, 61))
+    _altium_print_label(sheet, "SYN_SNS", *at(92, 61))
+    wire(sheet, (130, 53), (151, 53))
+    _altium_print_port(sheet, "SYN_LINK", *at(151, 53))
+    # Auxiliary: down to R10, whose value is printed just above the title
+    # block.
+    wire(sheet, (130, 61), (137, 61), (137, 129), (183, 129))
+    _altium_print_resistor(sheet, "R10", "2K7", at(183, 129), vertical=False)
+    wire(sheet, (191, 129), (201, 129), (201, 121))
+    _altium_print_supply(sheet, "VSYN_2V5", *at(201, 121))
+
+    # Sheet B.
+    fields_b = {**common, "title": "Synthetic Print Sheet B", "sheet": "2"}
+    sheet = new_sheet(fields_b, scales[1])
+    _altium_print_box(sheet, "U6B", "SYN-DUAL", body(60, 40, 76, 52), [
+        ("4", "INP", at(56, 43)),
+        ("5", "INN", at(56, 49)),
+        ("6", "OUT", at(80, 46)),
+    ])
+    wire(sheet, (56, 43), (45, 43), (45, 47), (30, 47))
+    _altium_print_label(sheet, "SYN_LINK", *at(31, 47))
+    # Follower: the inverting input loops under the body to the output.
+    wire(sheet, (56, 49), (51, 49), (51, 57), (85, 57), (85, 46))
+    _altium_junction(sheet, *at(85, 46))
+    wire(sheet, (80, 46), (93, 46))
+    _altium_print_resistor(sheet, "R11", "75R", at(93, 46), vertical=False)
+    wire(sheet, (101, 46), (109, 46), (109, 111), (161, 111))
+    # C4 hangs off a dotted T, beside the title block.
+    _altium_junction(sheet, *at(128, 111))
+    wire(sheet, (128, 111), (128, 131))
+    _altium_print_capacitor(sheet, "C4", "33n", at(128, 131))
+    wire(sheet, (128, 139), (128, 141))
+    _altium_print_ground(sheet, *at(128, 141))
+    _altium_print_box(sheet, "U8", "SYN-LOAD", body(165, 106, 183, 122), [
+        ("1", "IN", at(161, 111)),
+        ("2", "SNS", at(161, 117)),
+        ("3", "VSS", at(179, 126)),
+        ("4", "NC", at(185, 117)),
+        ("5", "VDD", at(179, 104)),
+        ("6", "OUT", at(187, 111)),
+    ])
+    wire(sheet, (179, 104), (179, 101))
+    _altium_print_supply(sheet, "VSYN_2V5", *at(179, 101))
+    _altium_print_ground(sheet, *at(179, 126))
+    _altium_no_erc(sheet, *at(185, 117))
+    wire(sheet, (147, 117), (161, 117))
+    _altium_print_label(sheet, "SYN_SNS", *at(148, 117))
+    wire(sheet, (187, 111), (207, 111), (207, 115))
+    _altium_print_resistor(sheet, "R12", "18K", at(207, 115), vertical=True)
+    wire(sheet, (207, 123), (207, 125))
+    _altium_print_ground(sheet, *at(207, 125))
+
+    parts = {
+        "U6": Part("SYN-DUAL", ("1", "2", "3", "4", "5", "6"), units=2),
+        "U7": Part("SYN-CTL", ("1", "2", "3", "4", "5", "6", "7")),
+        "U8": Part("SYN-LOAD", ("1", "2", "3", "4", "5", "6")),
+        "R8": Part("56K", ("1", "2")),
+        "R9": Part("390R", ("1", "2")),
+        "R10": Part("2K7", ("1", "2")),
+        "R11": Part("75R", ("1", "2")),
+        "R12": Part("18K", ("1", "2")),
+        "C3": Part("47n", ("1", "2")),
+        "C4": Part("33n", ("1", "2")),
+    }
+    nets, names = _nets(parts, [
+        ("VSYN_2V5", [("R8", "1"), ("U7", "5"), ("R10", "2"), ("U8", "5")]),
+        ("GND", [("C3", "2"), ("U7", "6"), ("C4", "2"), ("U8", "3"),
+                 ("R12", "2")]),
+        ("SYN_IN", [("R8", "2"), ("C3", "1"), ("U6", "1")]),
+        (None, [("U6", "2"), ("R9", "1")]),
+        (None, [("U6", "3"), ("R9", "2"), ("U7", "1")]),
+        ("SYN_SNS", [("U7", "2"), ("U8", "2")]),
+        ("SYN_LINK", [("U7", "3"), ("U6", "4")]),
+        (None, [("U7", "4"), ("R10", "1")]),
+        (None, [("U6", "5"), ("U6", "6"), ("R11", "1")]),
+        (None, [("R11", "2"), ("C4", "1"), ("U8", "1")]),
+        (None, [("U8", "6"), ("R12", "1")]),
+    ])
+    sheets = (
+        SheetExpectation(
+            "01_Synthetic_Print_Sheet_A", fields_a,
+            power=("GND", "GND", "VSYN_2V5", "VSYN_2V5", "VSYN_2V5"),
+            global_labels=("SYN_IN", "SYN_LINK", "SYN_SNS"),
+            junctions=(at(45, 53), at(87, 56)),
+            no_connects=(at(128, 57),),
+        ),
+        SheetExpectation(
+            "02_Synthetic_Print_Sheet_B", fields_b,
+            power=("GND", "GND", "GND", "VSYN_2V5"),
+            global_labels=("SYN_LINK", "SYN_SNS"),
+            junctions=(at(85, 46), at(128, 111)),
+            no_connects=(at(185, 117),),
+        ),
+    )
+    return SyntheticSchematic(
+        name="synthetic_altium_print",
+        flavor="altium",
+        pdf=document.tobytes(no_new_id=True),
+        parts=parts,
+        nets=nets,
+        net_names=names,
+        unnumbered=frozenset({"R8", "R9", "R10", "R11", "R12", "C3", "C4"}),
+        sheets=sheets,
+    )
+
+
 def all_schematics() -> list[SyntheticSchematic]:
-    return [orcad_schematic(), altium_schematic()]
+    return [orcad_schematic(), altium_schematic(), altium_print_schematic()]
 
 
 def reference_netlist(schematic: SyntheticSchematic) -> dict:

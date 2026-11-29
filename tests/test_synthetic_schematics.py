@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import itertools
 import json
 import math
 import re
@@ -293,6 +294,11 @@ class _SyntheticSchematicChecks:
         x, y = self.transform.xy(*point)
         return _iu(x), _iu(y)
 
+    def assert_points(self, recovered, drawn):
+        self.assertEqual(
+            sorted(recovered), sorted(self.kicad_point(p) for p in drawn)
+        )
+
     def assert_connectivity(self, sheets):
         recovered = netlist(sheets)
         unnumbered = self.schematic.unnumbered
@@ -427,16 +433,8 @@ class _SyntheticSchematicChecks:
     def test_junctions_no_connects_and_buses(self):
         for sheet, expected in zip(self.sheets, self.schematic.sheets):
             with self.subTest(sheet=expected.file_stem):
-                self.assertEqual(
-                    sorted(sheet.junctions),
-                    sorted(self.kicad_point(point)
-                           for point in expected.junctions),
-                )
-                self.assertEqual(
-                    sorted(sheet.no_connects),
-                    sorted(self.kicad_point(point)
-                           for point in expected.no_connects),
-                )
+                self.assert_points(sheet.junctions, expected.junctions)
+                self.assert_points(sheet.no_connects, expected.no_connects)
                 pin_points = {location for *_pin, location in sheet.pins}
                 for marker in sheet.no_connects:
                     self.assertIn(marker, pin_points)
@@ -549,6 +547,302 @@ class SyntheticAltiumSchematicTests(
             self.assertEqual(
                 page["worksheet"]["page_name"], expected.fields["title"]
             )
+
+
+class AltiumPrintTests(_SyntheticSchematicChecks, unittest.TestCase):
+    """Altium sheets at Altium's own sizes, printed in many ways.
+
+    Printed smaller, they must convert as at full size but for their place.
+    A full-size sheet stays where it was printed and is snapped to 0.05 mm; a
+    rescaled one goes to the middle of its paper, the 1.27 mm grid of its
+    wires onto KiCad's.
+    """
+
+    build = staticmethod(synthetic.altium_print_schematic)
+
+    A4, A3, LETTER = (297.0, 210.0), (420.0, 297.0), (279.4, 215.9)
+    # The sheet's corner on the A4 page it is printed on at full size, in mm.
+    CORNER = (2.45, 8.48)
+    # From where that comes out, (-0.09, 5.94), to where it does rescaled,
+    # (2.54, 8.89), in hundredths of a millimetre like all places below.
+    MOVED = (263, 295)
+    # How far snapping to 0.05 mm and rounding can put two places apart.
+    TOLERANCE = 6
+    # What prints a driver rounded differ in, by their scale and its dpi: the
+    # nets lost, those new, the counts of each sheet and how many strokes
+    # more are left drawn on it.  Rescaled strokes a step of 1/300 inch wide
+    # are too wide for the crosses of no-ERC markers, and at 0.5 for the
+    # outline of a port, whose name then is a label at the end of its wire.
+    ROUNDED = {
+        (0.5, 300): ([], [], {"no_connects": 0}, (7, 2)),
+        (0.5, 600): ([], [], {}, (0, 0)),
+        (0.733, 300): ([], [], {"no_connects": 0}, (2, 2)),
+        (0.733, 600): ([], [], {}, (0, 0)),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.full_size = {
+            rcl: convert(cls.schematic, use_kicad_rcl=rcl)[1:]
+            for rcl in (False, True)
+        }
+
+    def kicad_point(self, point) -> IntPoint:
+        return super().kicad_point(
+            [value + corner for value, corner in zip(point, self.CORNER)]
+        )
+
+    def assert_points(self, recovered, drawn):
+        self.assert_near(recovered, [self.kicad_point(p) for p in drawn])
+
+    def assert_near(self, places, expected, moved=(0, 0)):
+        """The places, x and y in turns, are those expected, but moved."""
+        self.assertEqual(len(places), len(expected))
+        for place, other in zip(sorted(places), sorted(expected)):
+            for value, other_value, offset in zip(
+                place, other, itertools.cycle(moved)
+            ):
+                self.assertAlmostEqual(
+                    value, other_value + offset, delta=self.TOLERANCE
+                )
+
+    def assert_wires_on_the_grid(self, sheet):
+        self.assertEqual(
+            [
+                wire for wire in sheet.wires
+                if any(value % 127 for end in wire for value in end)
+            ],
+            [],
+        )
+
+    def assert_strokes_left(self, sheet, full_sheet, more=0):
+        """The sheet has so many strokes more that are only drawn."""
+        strokes, full_strokes = (
+            len(children(parse_sexpr(text), "polyline"))
+            for text in (sheet.text, full_sheet.text)
+        )
+        self.assertEqual(strokes, full_strokes + more)
+
+    def assert_scale(self, page, scale):
+        if scale == 1:
+            self.assertEqual(page["print_scale"], 1.0)
+        else:
+            self.assertAlmostEqual(page["print_scale"], scale, delta=0.002)
+
+    def places(self, sheet):
+        """Where everything that connects is on a sheet, by what it is."""
+        found = {}
+
+        def add(place, *key):
+            found.setdefault(key, []).append(place)
+
+        for point in sheet.junctions:
+            add(point, "junction")
+        for point in sheet.no_connects:
+            add(point, "no-connect")
+        for kind, name, point in sheet.labels:
+            add(point, kind, name)
+        for name, lib_id, point in sheet.power:
+            add(point, lib_id, name)
+        for reference, number, point in sheet.pins:
+            if reference in self.schematic.unnumbered:
+                number = "~"
+            add(point, "pin", reference, number)
+        for wire in sheet.wires:
+            start, end = sorted(wire)
+            add((*start, *end), "wire")
+        return found
+
+    @staticmethod
+    def parts(sheet):
+        """The symbols on a sheet but for the places of their pins."""
+        return sorted(
+            ({**symbol, "pins": sorted(symbol["pins"])}
+             for symbol in sheet.symbols),
+            key=lambda symbol: symbol["reference"],
+        )
+
+    def assert_converts_as_at_full_size(self, schematic, scales, rcl):
+        _files, summary, sheets = convert(schematic, use_kicad_rcl=rcl)
+        full_summary, full_sheets = self.full_size[rcl]
+        self.assert_connectivity(sheets)
+        for page, scale in zip(summary["pages"], scales, strict=True):
+            self.assertEqual(page["paper"], "A4")
+            self.assert_scale(page, scale)
+            page["print_scale"] = 1.0
+        # Sheet names, title-block fields, counts and parts of several units.
+        self.assertEqual(summary, full_summary)
+        for sheet, full_sheet, scale in zip(
+            sheets, full_sheets, scales, strict=True
+        ):
+            self.assertIn('(paper "A4")', sheet.text)
+            self.assertEqual(sheet.title_block, full_sheet.title_block)
+            self.assertEqual(self.parts(sheet), self.parts(full_sheet))
+            self.assertEqual(sheet.lib_pins, full_sheet.lib_pins)
+            self.assert_strokes_left(sheet, full_sheet)
+            places, full_places = self.places(sheet), self.places(full_sheet)
+            if scale == 1:
+                self.assertEqual(places, full_places)
+                continue
+            self.assertEqual(places.keys(), full_places.keys())
+            for key, found in places.items():
+                with self.subTest(sheet=sheet.file_name, place=key):
+                    self.assert_near(found, full_places[key], self.MOVED)
+            self.assert_wires_on_the_grid(sheet)
+
+    def check_print(self, scales, **printed):
+        schematic = synthetic.altium_print_schematic(scales, **printed)
+        for rcl in (False, True):
+            with self.subTest(scales=scales, rcl=rcl, **printed):
+                self.assert_converts_as_at_full_size(schematic, scales, rcl)
+
+    def test_prints_scaled_down_convert_as_at_full_size(self):
+        for scale in (0.8, 0.733, 0.6, 0.5, 0.35):
+            self.check_print((scale, scale))
+
+    def test_prints_in_the_corners_of_the_page_convert_as_at_full_size(self):
+        for page in (self.A4, self.LETTER):
+            for align in itertools.product((0.0, 1.0), repeat=2):
+                self.check_print((0.5, 0.5), page=page, align=align)
+
+    def test_sheets_of_different_scales_convert_as_at_full_size(self):
+        for scales in ((1.0, 0.5), (0.6, 0.733)):
+            self.check_print(scales)
+
+    def test_units_of_one_part_on_sheets_of_different_scales(self):
+        for scales in ((1.0, 1.0), (1.0, 0.5), (0.6, 0.733)):
+            schematic = synthetic.altium_print_schematic(scales)
+            for rcl in (False, True):
+                with self.subTest(scales=scales, rcl=rcl):
+                    _files, summary, sheets = convert(
+                        schematic, use_kicad_rcl=rcl
+                    )
+                    self.assertEqual(summary["multi_units"], {"U6": 2})
+                    self.check_units(sheets)
+
+    def check_units(self, sheets):
+        (unit_a,), (unit_b,) = (
+            [
+                symbol for symbol in sheet.symbols
+                if symbol["reference"] == "U6"
+            ]
+            for sheet in sheets
+        )
+        self.assertEqual((unit_a["unit"], unit_b["unit"]), (1, 2))
+        self.assertEqual(sorted(unit_a["pins"]), ["1", "2", "3"])
+        self.assertEqual(sorted(unit_b["pins"]), ["4", "5", "6"])
+        self.assertEqual(unit_a["lib_id"], unit_b["lib_id"])
+        (symbol_a,), (symbol_b,) = (
+            [
+                symbol
+                for symbol in children(
+                    child(parse_sexpr(sheet.text), "lib_symbols"), "symbol"
+                )
+                if symbol[1] == unit_a["lib_id"]
+            ]
+            for sheet in sheets
+        )
+        self.assertEqual(symbol_a, symbol_b)
+
+    def test_other_prints_are_left_as_printed(self):
+        for scale, printed in (
+            (0.97, {}), (1.41, {"page": self.A3}), (0.5, {"border": False}),
+        ):
+            with self.subTest(scale=scale, **printed):
+                _files, summary, _sheets = convert(
+                    synthetic.altium_print_schematic((scale, scale), **printed)
+                )
+                for page in summary["pages"]:
+                    self.assert_scale(page, 1.0)
+
+    def differing_nets(self, sheets):
+        """The nets, with their names, that are lost and those that are new."""
+        unnumbered = self.schematic.unnumbered
+
+        def counted(nets):
+            return Counter(
+                (tuple(sorted(net)), tuple(sorted(names)))
+                for pins, names in nets.items()
+                for net in synthetic.canonical_nets([pins], unnumbered)
+            )
+
+        drawn = counted({
+            net: [self.schematic.net_names[net]]
+            if net in self.schematic.net_names else []
+            for net in self.schematic.nets
+        })
+        recovered = counted(netlist(sheets))
+        return (
+            sorted((drawn - recovered).elements()),
+            sorted((recovered - drawn).elements()),
+        )
+
+    def test_prints_rounded_by_a_driver_differ_in_nothing_else(self):
+        for (scale, dpi), (lost, new, counts, strokes) in (
+            self.ROUNDED.items()
+        ):
+            schematic = synthetic.altium_print_schematic(
+                (scale, scale), dpi=dpi
+            )
+            for rcl in (False, True):
+                with self.subTest(scale=scale, dpi=dpi, rcl=rcl):
+                    _files, summary, sheets = convert(
+                        schematic, use_kicad_rcl=rcl
+                    )
+                    self.assertEqual(
+                        self.differing_nets(sheets), (lost, new)
+                    )
+                    full_summary, full_sheets = self.full_size[rcl]
+                    for page, full_page, sheet, full_sheet, more in zip(
+                        summary["pages"], full_summary["pages"],
+                        sheets, full_sheets, strokes, strict=True,
+                    ):
+                        self.assert_scale(page, scale)
+                        page["print_scale"] = 1.0
+                        self.assertEqual(page, {**full_page, **counts})
+                        self.assert_wires_on_the_grid(sheet)
+                        self.assert_strokes_left(sheet, full_sheet, more)
+
+    @staticmethod
+    def drawings(**printed):
+        """What is drawn on the first page of a print."""
+        schematic = synthetic.altium_print_schematic(**printed)
+        page = fitz.open(stream=schematic.pdf, filetype="pdf")[0]
+        return page.get_drawings()
+
+    def test_prints_have_the_size_and_the_place_asked_for(self):
+        for page in (self.A4, self.LETTER):
+            for align in itertools.product((0.0, 0.5, 1.0), repeat=2):
+                with self.subTest(page=page, align=align):
+                    border = max(
+                        (drawing["rect"] for drawing in self.drawings(
+                            scales=(0.5, 0.5), page=page, align=align
+                        )),
+                        key=lambda rect: rect.width,
+                    )
+                    for index, size in enumerate((146.05, 96.52)):
+                        start = (page[index] - size) * align[index]
+                        self.assertAlmostEqual(
+                            border[index] / synthetic.MM, start, places=2
+                        )
+                        self.assertAlmostEqual(
+                            border[index + 2] / synthetic.MM, start + size,
+                            places=2,
+                        )
+
+    def test_rounded_prints_are_drawn_in_the_steps_of_the_driver(self):
+        for scale, dpi in self.ROUNDED:
+            with self.subTest(scale=scale, dpi=dpi):
+                for drawing in self.drawings(scales=(scale, scale), dpi=dpi):
+                    for value in (*drawing["rect"], drawing["width"] or 0.0):
+                        steps = value * dpi / 72
+                        self.assertAlmostEqual(steps, round(steps), places=2)
+
+    def test_wire_ends_show_the_grid(self):
+        for sheet in self.sheets:
+            for values in zip(*(end for wire in sheet.wires for end in wire)):
+                self.assertGreaterEqual(len(set(values)), 14)
 
 
 def enlarge_pages(schematic, *sizes) -> bytes:

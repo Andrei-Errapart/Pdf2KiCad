@@ -7,6 +7,9 @@ The page runs scripts/pdf2kicad.py under Pyodide, with PyMuPDF built for
 WebAssembly.  A small schematic-like PDF is drawn here in memory, converted
 natively and through web/runner.js -- the code the page runs in its worker --
 under Node, and the two results must match file for file and byte for byte.
+So must those of a synthetic Altium schematic printed scaled down, whose
+pages are rescaled by a scale estimated in floating point.  The summaries
+must be equal as well.
 
 Needs Node and the runtime that scripts/build-web puts in web/runtime and
 web/py.  Skipped when either is absent, so the plain unit suite still
@@ -14,6 +17,7 @@ passes; PDF2KICAD_REQUIRE_WEB=1 (set in CI) turns the skip into a failure.
 The comparison is exact only when the native PyMuPDF is the release pinned
 in scripts/build-web.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -24,14 +28,17 @@ from pathlib import Path
 
 import fitz  # PyMuPDF
 
-REPO_DIR = Path(__file__).resolve().parents[1]
+TESTS = Path(__file__).resolve().parent
+REPO_DIR = TESTS.parent
 SCRIPTS = REPO_DIR / "scripts"
 WEB_DIR = REPO_DIR / "web"
 RUN_CONVERTER = REPO_DIR / "tests" / "web" / "run_converter.mjs"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(TESTS))
 
 import pdf2kicad  # noqa: E402
 import pdf_dump  # noqa: E402
+import synthetic_schematics as synthetic  # noqa: E402
 
 MM = 72 / 25.4
 
@@ -85,31 +92,38 @@ class WebParityTests(unittest.TestCase):
             raise unittest.SkipTest(reason)
         cls.pdf_bytes = schematic_pdf_bytes()
 
-    def convert_in_node(self, flags):
+    def convert_in_node(self, pdf_bytes, flags):
         with tempfile.TemporaryDirectory() as directory:
             pdf = Path(directory) / "parity.pdf"
-            pdf.write_bytes(self.pdf_bytes)
+            pdf.write_bytes(pdf_bytes)
             out_dir = Path(directory) / "out"
+            summary_dir = Path(directory) / "summary"
             result = subprocess.run(
-                ["node", str(RUN_CONVERTER), str(pdf), str(out_dir), *flags],
+                ["node", str(RUN_CONVERTER), str(pdf), str(out_dir),
+                 f"--summary-dir={summary_dir}", *flags],
                 capture_output=True, text=True, timeout=300,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            return {
+            files = {
                 path.name: path.read_bytes()
                 for path in sorted(out_dir.iterdir())
             }
+            return files, json.loads(
+                (summary_dir / "summary.json").read_text(encoding="utf-8")
+            )
 
-    def assert_parity(self, flags, **options):
+    def assert_parity(self, flags, pdf_bytes=None, **options):
+        pdf_bytes = pdf_bytes or self.pdf_bytes
         native, summary = pdf2kicad.convert_pdf_bytes(
-            self.pdf_bytes, "parity.pdf", **options
+            pdf_bytes, "parity.pdf", **options
         )
-        web = self.convert_in_node(flags)
+        web, web_summary = self.convert_in_node(pdf_bytes, flags)
         self.assertEqual(sorted(web), sorted(native))
         for name, text in native.items():
             self.assertEqual(
                 web[name], text.encode("utf-8"), f"{name} differs"
             )
+        self.assertEqual(web_summary, json.loads(json.dumps(summary)))
         return summary
 
     def test_web_copy_of_the_converter_is_current(self):
@@ -148,6 +162,19 @@ class WebParityTests(unittest.TestCase):
             paper="A3",
             flavor="altium",
         )
+
+    def test_an_altium_print_that_is_rescaled(self):
+        scales = (0.733, 0.5)
+        pdf_bytes = synthetic.altium_print_schematic(scales).pdf
+        for flags, options in (
+            ([], {}), (["--kicad-rcl"], {"use_kicad_rcl": True}),
+        ):
+            with self.subTest(flags=flags):
+                summary = self.assert_parity(flags, pdf_bytes, **options)
+                for page, scale in zip(summary["pages"], scales, strict=True):
+                    self.assertAlmostEqual(
+                        page["print_scale"], scale, delta=0.002
+                    )
 
 
 if __name__ == "__main__":
