@@ -52,11 +52,12 @@ Everything not attributed below is invented:
   with pins" (J1, J2 and J3 on the overview, power-diagram and B2B
   connectors pages), "pdf2kicad: keep a multi-unit part's designator
   from a pinless box" (U1), "pdf_dump: keep the pins of not-fitted
-  Altium parts with a rectangle body" (J3, J4, U4 and U6) and "pdf2kicad:
-  take Altium designators off the prefix list" (JB1, LOGO1 and RoHS1);
+  Altium parts with a rectangle body" (J3, J4, U4 and U6), "pdf2kicad:
+  take Altium designators off the prefix list" (JB1, LOGO1 and RoHS1) and
+  "pdf2kicad: keep passives connected with --kicad-rcl" (PROG_B);
   beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
-  -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz and -5bh; the drawing
-  counts quoted in `README.md`.
+  -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz, -5bh and -zqh; the
+  drawing counts quoted in `README.md`.
 
 ### TE0725 FPGA module, Trenz Electronic
 
@@ -68,11 +69,12 @@ Everything not attributed below is invented:
 - Used in: the commits "pdf2kicad: keep a multi-unit part's designator
   from a pinless box" (U1), "pdf_dump: keep the pins of not-fitted
   Altium parts with a rectangle body" (J3 and U8), "pdf_dump: read
-  Altium bodies drawn as one closed path" (the power page) and
+  Altium bodies drawn as one closed path" (the power page),
   "pdf2kicad: take Altium designators off the prefix list" (JB1 and
-  LOGO1); beads Pdf2KiCad-90z and -01x (the not-fitted
-  R23/R24 on page 9), -9i6 (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
-  -1ul, -7tl, -vqz and -5bh.
+  LOGO1) and "pdf2kicad: keep passives connected with --kicad-rcl";
+  beads Pdf2KiCad-90z and -01x (the not-fitted R23/R24 on page 9), -9i6
+  (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
+  -1ul, -7tl, -vqz, -5bh and -zqh.
 
 ### WeAct STM32G474 core board V10, WeAct Studio
 
@@ -86,8 +88,9 @@ Everything not attributed below is invented:
   pin's row" (headers P1, P2 and P3), "pdf2kicad: take rotated Altium
   header values, never pin names" (U1, U2, U3 and J1), "pdf2kicad:
   take Altium ordering codes, Consolas values and P headers" (P2, P3, R8
-  and the passives) and "pdf_dump: keep the short pins of Altium sheets
-  printed scaled down" (the passives, C4, D1 and D2); beads
+  and the passives), "pdf_dump: keep the short pins of Altium sheets
+  printed scaled down" (the passives, C4, D1 and D2) and "pdf2kicad: keep
+  passives connected with --kicad-rcl"; beads
   Pdf2KiCad-4ic (dual-row header numbering), -gvs, -sxq, -0yo, -xyc and
   -vqz; the drawing counts quoted in `README.md`.
 
@@ -100,8 +103,9 @@ Everything not attributed below is invented:
   `7be47a67c62b214e4954681fcfc195ad275532ba8e831e67387c4b3c17de1203`.
 - The file has no producer metadata; it is recognized as Altium by its
   drawing colors.
-- Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to PDF/A"
-  and "pdf_dump: recognize Altium PDFs without metadata by their colors";
+- Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to
+  PDF/A", "pdf_dump: recognize Altium PDFs without metadata by their
+  colors" and "pdf2kicad: keep passives connected with --kicad-rcl";
   beads Pdf2KiCad-4ba, -0yo and -vqz; the drawing counts quoted in
   `README.md`.
 

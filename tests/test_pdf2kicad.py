@@ -16,11 +16,15 @@ from unittest import mock
 import fitz  # PyMuPDF
 
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+TESTS = Path(__file__).resolve().parent
+SCRIPTS = TESTS.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(TESTS))
 
 import pdf2kicad  # noqa: E402
 import pdf_dump  # noqa: E402
+import synthetic_schematics as synthetic  # noqa: E402
+import test_synthetic_schematics as synthetic_checks  # noqa: E402
 
 
 def line(color, x1, y1, x2, y2):
@@ -495,6 +499,612 @@ class ComponentEnrichmentTests(unittest.TestCase):
         self.assertIn('(lib_id "Connector:TestPoint")', rendered)
         self.assertIn('(property "Value" "TP_PAD"', rendered)
         self.assertNotIn('(symbol "pdf2kicad:TP_PAD"', rendered)
+
+
+def kicad_connections(sheet):
+    """An emitted sheet's pins and net names, grouped as kicad-cli does.
+
+    Wires, pins and power pins connect where their ends coincide; junctions
+    and labels connect on the middle of a wire too.  The pins of a part are
+    told apart by their place, so that swapped numbers do not matter.
+    """
+    groups = synthetic_checks._UnionFind()
+    for start, end in sheet.wires:
+        groups.union(start, end)
+    labels = [(name, point) for _kind, name, point in sheet.labels]
+    power = [(name, point) for name, _lib_id, point in sheet.power]
+    for joint in sheet.junctions + [point for _name, point in labels]:
+        for start, end in sheet.wires:
+            if synthetic_checks._on_segment(joint, start, end):
+                groups.union(start, joint)
+    members = {
+        (symbol["reference"], symbol["unit"], side): point
+        for symbol in sheet.symbols
+        for side, point in enumerate(sorted(symbol["pins"].values()))
+    }
+    for name, point in labels + power:
+        groups.union(members.setdefault(("name", name), point), point)
+    nets = {}
+    for member, point in members.items():
+        nets.setdefault(groups.find(point), set()).add(member)
+    return {frozenset(net) for net in nets.values()}
+
+
+class StandardPassiveConnectionTests(unittest.TestCase):
+    """--kicad-rcl must connect exactly what is connected without it."""
+
+    @staticmethod
+    def part(reference, first, second, lengths=(1.0, 1.0)):
+        """A two-pin part, from the free end of pin 1 to that of pin 2."""
+        span = math.dist(first, second)
+        inner = [
+            tuple(
+                round(a + (b - a) * length / span, 3)
+                for a, b in zip(hot, other)
+            )
+            for hot, other, length in (
+                (first, second, lengths[0]), (second, first, lengths[1])
+            )
+        ]
+        xs, ys = zip(*inner)
+        return {
+            "reference": reference,
+            "value": "1K",
+            "bbox": {
+                "x0": min(xs) - 0.5, "y0": min(ys) - 0.5,
+                "x1": max(xs) + 0.5, "y1": max(ys) + 0.5,
+            },
+            "body_lines": [],
+            "pins": [
+                {
+                    "number": number,
+                    "hot": {"x": hot[0], "y": hot[1]},
+                    "other": {"x": other[0], "y": other[1]},
+                    "length": length,
+                }
+                for number, hot, other, length in zip(
+                    "12", (first, second), inner, lengths
+                )
+            ],
+        }
+
+    @staticmethod
+    def label(name, x, y):
+        return {
+            "name": name, "point": (x, y), "angle": 0, "kind": "global",
+        }
+
+    @staticmethod
+    def power(name, x, y):
+        return {"name": name, "point": (x, y), "angle": 0}
+
+    @staticmethod
+    def emit(parts, wires, *, rcl, paper="A4", **objects):
+        transform = pdf2kicad.coordinate_transform(paper)
+        semantic = {
+            "components": copy.deepcopy(parts),
+            "wires": wires,
+            "power_ports": [],
+            "global_labels": [],
+            "local_labels": [],
+            "consumed_texts": set(),
+            "semantic_lines": set(),
+            "semantic_rectangles": set(),
+            "semantic_curves": set(),
+            "worksheet": None,
+            **objects,
+        }
+        for part in semantic["components"]:
+            pdf2kicad._enrich_component(
+                part, transform, infer_footprints=False, use_kicad_rcl=rcl
+            )
+        groups = pdf2kicad.detect_multi_units([semantic])
+        if rcl:
+            pdf2kicad._undo_unfaithful_passives(semantic, transform, groups)
+        return synthetic_checks.read_sheet("sheet", pdf2kicad.render_page(
+            pdf2kicad.UuidFactory(b"passives"),
+            {"lines": [], "rectangles": [], "curves": [], "texts": []},
+            semantic,
+            transform,
+            "Passives",
+            False,
+            groups,
+        ))
+
+    def assert_same_connections(self, parts, wires, kept=(), **options):
+        """Compare with and without the option; return the sheet with it.
+
+        ``kept`` names the parts which stay as they were recovered.
+        """
+        plain = self.emit(parts, wires, rcl=False, **options)
+        sheet = self.emit(parts, wires, rcl=True, **options)
+        self.assertEqual(
+            sorted(
+                symbol["reference"] for symbol in sheet.symbols
+                if not symbol["lib_id"].startswith("Device:")
+            ),
+            sorted(kept),
+        )
+        self.assertEqual(kicad_connections(sheet), kicad_connections(plain))
+        return sheet
+
+    def test_pins_meet_their_wires_for_every_span_and_orientation(self):
+        spans = (2.5, 3.7, 3.75, 5.05, 5.1, 5.95, 7.6, 7.65, 10.15, 10.2,
+                 13.85, 20.3)
+        ways = ((1, 0), (-1, 0), (0, 1), (0, -1))
+        for paper in ("A4", "A3", "A2"):
+            for span in spans:
+                for step, (dx, dy) in enumerate(ways):
+                    length = round(span / pdf2kicad.PAPER_SCALES[paper], 3)
+                    x, y = 70.05 + 0.05 * step, 60.1
+                    along = [
+                        (round(x + dx * d, 3), round(y + dy * d, 3))
+                        for d in (-6.0, 0.0, length, length + 6.0)
+                    ]
+                    with self.subTest(paper=paper, span=span, way=(dx, dy)):
+                        sheet = self.assert_same_connections(
+                            [self.part("R5", along[1], along[2])],
+                            [wire(*along[0], *along[1]),
+                             wire(*along[2], *along[3])],
+                            paper=paper,
+                            global_labels=[self.label("NET_A", *along[0]),
+                                           self.label("NET_B", *along[3])],
+                        )
+                        wire_ends = {end for w in sheet.wires for end in w}
+                        for _reference, _number, pin in sheet.pins:
+                            self.assertIn(pin, wire_ends)
+
+    def test_pins_meet_wires_that_turn_at_the_pin(self):
+        for span in (3.7, 5.05, 7.6, 7.65, 10.15):
+            for upright in (False, True):
+                points = [(50.0, 50.05), (50.0 + span, 50.05),
+                          (50.0, 44.05), (50.0 + span, 56.05)]
+                if upright:
+                    points = [(y, x) for x, y in points]
+                first, second, end1, end2 = points
+                with self.subTest(span=span, upright=upright):
+                    self.assert_same_connections(
+                        [self.part("C7", first, second)],
+                        [wire(*first, *end1), wire(*second, *end2)],
+                        global_labels=[self.label("NET_A", *end1),
+                                       self.label("NET_B", *end2)],
+                    )
+
+    def test_pins_of_unequal_length_meet_their_wires(self):
+        # Without the option such pins are drawn out to fit their numbers.
+        for span in (5.05, 7.65, 10.15):
+            for lengths in ((0.6, 2.0), (2.0, 0.6)):
+                bottom = round(50.0 + span, 3)
+                with self.subTest(span=span, lengths=lengths):
+                    self.assert_same_connections(
+                        [self.part("L2", (60.0, 50.0), (60.0, bottom),
+                                   lengths)],
+                        [wire(60.0, 50.0, 60.0, 42.0),
+                         wire(60.0, bottom, 60.0, bottom + 8.0)],
+                        global_labels=[
+                            self.label("NET_A", 60.0, 42.0),
+                            self.label("NET_B", 60.0, bottom + 8.0),
+                        ],
+                    )
+
+    def test_pins_one_step_out_of_line_meet_their_wires(self):
+        self.assert_same_connections(
+            [self.part("FB3", (50.0, 50.0), (60.15, 50.05))],
+            [wire(50.0, 50.0, 44.0, 50.0), wire(60.15, 50.05, 70.0, 50.05)],
+            global_labels=[
+                self.label("NET_A", 44.0, 50.0),
+                self.label("NET_B", 48.0, 50.0),
+                self.label("NET_C", 70.0, 50.05),
+                self.label("NET_D", 66.0, 50.05),
+            ],
+        )
+
+    def test_power_ports_and_parts_on_a_pin_stay_connected(self):
+        for span in (3.7, 5.05, 7.65, 10.15):
+            top, middle, bottom = 40.0, 40.0 + span, 40.0 + 2 * span
+            with self.subTest(span=span):
+                self.assert_same_connections(
+                    [self.part("R1", (50.0, top), (50.0, middle)),
+                     self.part("C1", (50.0, middle), (50.0, bottom))],
+                    [],
+                    power_ports=[self.power("VDD", 50.0, top),
+                                 self.power("GND", 50.0, bottom)],
+                )
+
+    def test_label_on_a_wire_square_to_the_pin_is_kept(self):
+        # The span is a hair over the stock symbol's, so the pin moves by
+        # less than a wire may be off; tilting the wire would lose the label.
+        for kind in ("global_labels", "local_labels"):
+            with self.subTest(kind):
+                sheet = self.assert_same_connections(
+                    [self.part("C9", (80.0, 50.0), (80.0, 57.65))],
+                    [wire(74.0, 50.0, 80.0, 50.0),
+                     wire(80.0, 50.0, 95.0, 50.0),
+                     wire(80.0, 57.65, 80.0, 60.0)],
+                    power_ports=[self.power("GND", 80.0, 60.0)],
+                    **{kind: [self.label("RESET", 83.0, 50.0)]},
+                )
+                self.assertIn(
+                    frozenset({("C9", 1, 0), ("name", "RESET")}),
+                    kicad_connections(sheet),
+                )
+
+    def test_junction_on_a_wire_square_to_the_pin_is_kept(self):
+        sheet = self.assert_same_connections(
+            [self.part("C9", (80.0, 50.0), (80.0, 57.65)),
+             self.part("R4", (86.0, 40.0), (86.0, 47.6))],
+            [wire(74.0, 50.0, 80.0, 50.0), wire(80.0, 50.0, 95.0, 50.0),
+             wire(86.0, 50.0, 86.0, 47.6)],
+            junctions=[(86.0, 50.0)],
+        )
+        self.assertIn(
+            frozenset({("C9", 1, 0), ("R4", 1, 1)}), kicad_connections(sheet)
+        )
+
+    def test_junction_on_the_pin_itself_moves_with_it(self):
+        sheet = self.assert_same_connections(
+            [self.part("C9", (80.0, 50.0), (80.0, 57.65))],
+            [wire(74.0, 50.0, 80.0, 50.0), wire(80.0, 50.0, 95.0, 50.0)],
+            junctions=[(80.0, 50.0)],
+        )
+        self.assertIn(sheet.junctions[0], sheet.symbols[0]["pins"].values())
+        self.assertEqual(len(sheet.wires), 2)
+
+    def test_connections_on_a_shortened_wire_are_kept(self):
+        # The stock symbol is the longer one and covers the branch, the
+        # label and the next wire piece, which all stand close to the pins.
+        self.assert_same_connections(
+            [self.part("R8", (50.0, 50.0), (53.7, 50.0)),
+             self.part("R9", (48.8, 60.0), (48.8, 67.6))],
+            [wire(50.0, 50.0, 40.0, 50.0), wire(48.8, 50.0, 48.8, 60.0),
+             wire(53.7, 50.0, 54.5, 50.0), wire(54.5, 50.0, 65.0, 50.0)],
+            junctions=[(48.8, 50.0)],
+            global_labels=[
+                self.label("NET_A", 40.0, 50.0),
+                self.label("NET_B", 48.8, 67.6),
+                self.label("NET_C", 54.2, 50.0),
+                self.label("NET_D", 65.0, 50.0),
+            ],
+        )
+
+    def test_wire_shorter_than_the_move_stays_connected(self):
+        # Each pin moves past the corner its wire turns at.
+        self.assert_same_connections(
+            [self.part("R8", (50.0, 50.0), (53.7, 50.0))],
+            [wire(50.0, 50.0, 49.0, 50.0), wire(49.0, 50.0, 49.0, 40.0),
+             wire(53.7, 50.0, 54.7, 50.0), wire(54.7, 40.0, 54.7, 50.0),
+             wire(54.7, 50.0, 54.7, 60.0)],
+            junctions=[(54.7, 50.0)],
+            global_labels=[
+                self.label("NET_A", 49.0, 40.0),
+                self.label("NET_B", 54.7, 40.0),
+                self.label("NET_B", 54.7, 60.0),
+            ],
+        )
+
+    def test_objects_emitted_at_the_pin_follow_it(self):
+        # OrCAD coordinates are not snapped: what KiCad finds at one point
+        # can lie some microns apart in the PDF.
+        self.assert_same_connections(
+            [self.part("R6", (50.0, 50.0), (60.0, 50.0))],
+            [wire(50.003, 50.002, 40.0, 50.002),
+             wire(60.002, 49.997, 60.002, 60.0)],
+            power_ports=[self.power("VDD", 60.003, 50.0)],
+            global_labels=[self.label("NET_A", 40.0, 50.002),
+                           self.label("NET_B", 60.002, 60.0)],
+        )
+        self.assert_same_connections(
+            [self.part("R6", (50.0, 50.0), (60.0, 50.0)),
+             self.part("R7", (60.003, 50.0), (70.003, 50.0))],
+            [],
+        )
+        sheet = self.assert_same_connections(
+            [self.part("R6", (50.0, 50.0), (60.0, 50.0))],
+            [],
+            power_ports=[self.power("VDD", 60.003, 50.0)],
+            no_connects=[(50.003, 50.0)],
+        )
+        self.assertIn(
+            sheet.no_connects[0], sheet.symbols[0]["pins"].values()
+        )
+
+    def test_part_whose_stock_pin_would_reach_another_net_is_kept(self):
+        # Two short parts in a row: their stock pins would meet halfway.
+        parts = [
+            self.part("R1", (50.0, 50.0), (55.08, 50.0)),
+            self.part("R2", (57.62, 50.0), (62.7, 50.0)),
+            self.part("R3", (50.0, 70.0), (55.08, 70.0)),
+        ]
+        wires = [
+            wire(hot["x"], hot["y"], hot["x"], hot["y"] - 6.0)
+            for part in parts
+            for hot in (pin["hot"] for pin in part["pins"])
+        ]
+        self.assert_same_connections(
+            parts,
+            wires,
+            kept=["R2"],
+            global_labels=[
+                self.label(f"NET_{index}", w["end"]["x"], w["end"]["y"])
+                for index, w in enumerate(wires)
+            ],
+        )
+
+    def test_part_whose_lead_would_cover_another_label_is_kept(self):
+        self.assert_same_connections(
+            [self.part("R1", (50.0, 50.0), (53.7, 50.0))],
+            [wire(50.0, 50.0, 50.0, 40.0), wire(53.7, 50.0, 53.7, 40.0),
+             wire(54.5, 45.0, 54.5, 50.0)],
+            kept=["R1"],
+            global_labels=[
+                self.label("NET_A", 50.0, 40.0),
+                self.label("NET_B", 53.7, 40.0),
+                self.label("NET_C", 54.5, 50.0),
+            ],
+        )
+
+    def test_part_whose_stock_pin_would_reach_a_power_port_is_kept(self):
+        # Nothing on this page but the port is on GND.
+        self.assert_same_connections(
+            [self.part("R1", (50.0, 50.0), (55.08, 50.0))],
+            [wire(50.0, 50.0, 50.0, 40.0), wire(55.08, 50.0, 55.08, 40.0)],
+            kept=["R1"],
+            power_ports=[self.power("GND", 56.35, 50.0)],
+        )
+
+    def test_units_of_a_resistor_array_are_kept(self):
+        # The stock symbol has one unit only.
+        self.assert_same_connections(
+            [self.part("R5A", (50.0, 50.0), (60.0, 50.0)),
+             self.part("R5B", (50.0, 60.0), (60.0, 60.0)),
+             self.part("R6", (50.0, 70.0), (60.0, 70.0))],
+            [wire(x, y, x + dx, y)
+             for y in (50.0, 60.0, 70.0)
+             for x, dx in ((50.0, -5.0), (60.0, 5.0))],
+            kept=["R5", "R5"],
+            global_labels=[
+                self.label(f"NET_{y:.0f}_{x:.0f}", x, y)
+                for y in (50.0, 60.0, 70.0) for x in (45.0, 65.0)
+            ],
+        )
+
+    def test_wire_drawn_through_a_replaced_part_is_dropped(self):
+        sheet = self.emit(
+            [self.part("R1", (50.0, 50.0), (60.0, 50.0))],
+            [wire(50.0, 50.0, 40.0, 50.0), wire(50.0, 50.0, 60.0, 50.0),
+             wire(60.0, 50.0, 70.0, 50.0)],
+            rcl=True,
+            global_labels=[self.label("NET_A", 40.0, 50.0),
+                           self.label("NET_B", 70.0, 50.0)],
+        )
+
+        self.assertEqual(sheet.symbols[0]["lib_id"], "Device:R")
+        self.assertEqual(kicad_connections(sheet), {
+            frozenset({("R1", 1, 0), ("name", "NET_A")}),
+            frozenset({("R1", 1, 1), ("name", "NET_B")}),
+        })
+
+    def test_part_is_replaced_though_its_own_pins_would_lose_a_label(self):
+        # Without the option pin 1 is drawn out to fit its number, and drags
+        # the end of a wire that runs square to it.
+        sheet = self.emit(
+            [self.part("L2", (60.0, 50.0), (70.15, 50.0), (0.6, 2.0))],
+            [wire(60.0, 50.0, 60.0, 40.0), wire(70.15, 50.0, 80.0, 50.0)],
+            rcl=True,
+            global_labels=[self.label("NET_A", 60.0, 45.0),
+                           self.label("NET_B", 80.0, 50.0)],
+        )
+
+        self.assertEqual(sheet.symbols[0]["lib_id"], "Device:L")
+        self.assertEqual(kicad_connections(sheet), {
+            frozenset({("L2", 1, 0), ("name", "NET_A")}),
+            frozenset({("L2", 1, 1), ("name", "NET_B")}),
+        })
+
+    @staticmethod
+    def ic(x, y, pin_length):
+        """An example IC, its pin 1 ending at (x, y) and 204 below it."""
+        left = x + pin_length
+        return {
+            "reference": "U4",
+            "value": "EXAMPLE",
+            "bbox": {"x0": left, "y0": y - 2, "x1": left + 10, "y1": y + 6},
+            "body_lines": [],
+            "pins": [
+                {
+                    "number": number,
+                    "name": name,
+                    "hot": {"x": x, "y": pin_y},
+                    "other": {"x": left, "y": pin_y},
+                    "length": pin_length,
+                }
+                for number, name, pin_y in (
+                    ("1", "IN", y), ("204", "EN", y + 4)
+                )
+            ],
+        }
+
+    def test_pin_drawn_out_at_a_pin_that_stays_keeps_it(self):
+        # R3 is as long as the stock symbol, so its pins do not move; the
+        # pin of U4 that touches one does, to make room for its number.
+        sheet = self.assert_same_connections(
+            [self.ic(58.0, 43.0, 2.0),
+             self.part("R3", (58.0, 35.38), (58.0, 43.0))],
+            [wire(58.0, 43.0, 52.0, 43.0)],
+            kept=["U4"],
+            global_labels=[self.label("NET_A", 52.0, 43.0)],
+        )
+        self.assertIn(
+            frozenset({("U4", 1, 0), ("R3", 1, 1), ("name", "NET_A")}),
+            kicad_connections(sheet),
+        )
+
+    def test_pin_of_a_part_that_stays_keeps_a_pin_that_moves(self):
+        for x in (58.0, 58.003):
+            with self.subTest(x=x):
+                sheet = self.assert_same_connections(
+                    [self.ic(58.0, 43.0, 6.0),
+                     self.part("R3", (x, 32.85), (x, 43.0))],
+                    [],
+                    kept=["U4"],
+                )
+                self.assertIn(
+                    frozenset({("U4", 1, 0), ("R3", 1, 1)}),
+                    kicad_connections(sheet),
+                )
+
+    @staticmethod
+    def draw_part(sheet, flavor, unit, reference, value, hot, span, upright):
+        """Draw a two-pin part from its left or top pin end; a step is
+        ``unit`` millimetres."""
+        altium = flavor == "altium"
+        body_color, pin_color = (
+            (synthetic.ALTIUM_GRAPHIC, synthetic.BLACK)
+            if altium else (synthetic.ORCAD_BODY, synthetic.ORCAD_PIN)
+        )
+
+        def point(along, across=0.0):
+            dx, dy = (across, along) if upright else (along, across)
+            return hot[0] + dx * unit, hot[1] + dy * unit
+
+        inner, outer = span / 4, span * 3 / 4
+        sheet.line(pin_color, *point(0), *point(inner))
+        sheet.line(pin_color, *point(outer), *point(span))
+        sheet.lines(body_color, [
+            point(inner, -0.6), point(outer, -0.6), point(outer, 0.6),
+            point(inner, 0.6), point(inner, -0.6),
+        ])
+        for text, way in ((reference, -1), (value, 1)):
+            at = (
+                point(span / 2 + 0.8 * way, 1.5) if upright
+                else point(span / 2, 1.2 * way)
+            )
+            sheet.text_at(
+                text, *at, 1.4 * unit,
+                synthetic.ALTIUM_TEXT if altium else synthetic.BLACK,
+                "tiro" if altium else "helv",
+                align="left" if upright else "center",
+                valign=(
+                    "middle" if upright else "bottom" if way < 0 else "top"
+                ),
+            )
+
+    @staticmethod
+    def draw_wire(sheet, flavor, unit, name, points):
+        """Draw a wire whose last, lying stretch carries a net label."""
+        color, draw_label = (
+            (synthetic.ALTIUM_WIRE, synthetic._altium_net_label)
+            if flavor == "altium"
+            else (synthetic.ORCAD_WIRE, synthetic._orcad_label)
+        )
+        sheet.lines(color, points)
+        x = min(points[-2][0], points[-1][0])
+        draw_label(sheet, name, x + 3 * unit, points[-1][1])
+
+    def convert_drawing(self, document, flavor, paper="A4", rcl=True):
+        files, summary = pdf2kicad.convert_pdf_bytes(
+            document.tobytes(no_new_id=True), "passives.pdf",
+            flavor=flavor, paper=paper, use_kicad_rcl=rcl,
+        )
+        (page,) = summary["pages"]
+        sheet = synthetic_checks.read_sheet(
+            page["sheet_file"], files[page["sheet_file"]]
+        )
+        self.assertEqual(
+            page["standardized_passives"],
+            sum(s["lib_id"].startswith("Device:") for s in sheet.symbols),
+        )
+        return sheet
+
+    def assert_drawn_passives_stay_connected(
+        self, flavor, unit, spans, paper="A4"
+    ):
+        """Draw a page of passives and compare its nets with the drawn ones.
+
+        For every span, in steps, two parts lie and two stand; of each two,
+        one has wires that leave its pins straight on and the other wires
+        that leave them square.
+        """
+        document = fitz.open()
+        sheet = synthetic._Sheet(document)
+        nets = set()
+        for index in range(4 * len(spans)):
+            column, row = divmod(index, 4)
+            upright, square = row >= 2, row % 2 == 1
+            span = spans[column]
+            x, y = (26 + 40 * column) * unit, (24 + 34 * row) * unit
+            reference = f"{('R', 'C', 'L', 'FB')[index % 4]}{index + 1}"
+            self.draw_part(sheet, flavor, unit, reference, f"{index + 1}K1",
+                           (x, y), span, upright)
+            for side, away in enumerate((-unit, unit)):
+                pin = (x, y + side * span * unit) if upright else (
+                    x + side * span * unit, y
+                )
+                way = -unit if upright else away
+                points = [pin]
+                if upright != square:
+                    points.append((pin[0], pin[1] + 4 * away))
+                points.append((pin[0] + 12 * way, points[-1][1]))
+                name = f"SYN_{index + 1}{'AB'[side]}"
+                self.draw_wire(sheet, flavor, unit, name, points)
+                nets.add(frozenset({(reference, 1, side), ("name", name)}))
+        for rcl in (False, True):
+            converted = self.convert_drawing(document, flavor, paper, rcl)
+            self.assertEqual(kicad_connections(converted), nets)
+            self.assertEqual(
+                {
+                    symbol["lib_id"].startswith("Device:")
+                    for symbol in converted.symbols
+                },
+                {rcl},
+            )
+
+    def test_drawn_altium_passives_stay_connected(self):
+        # 0.05 mm is as fine as Altium coordinates are kept, so a 300 mil
+        # part spans 7.6 or 7.65 mm, hardly ever the stock symbol's 7.62.
+        self.assert_drawn_passives_stay_connected(
+            "altium", 1.27, (4, 6, 8, 10)
+        )
+
+    def test_drawn_altium_passives_printed_scaled_down_stay_connected(self):
+        self.assert_drawn_passives_stay_connected(
+            "altium", 0.94, (4, 6, 8, 10, 12)
+        )
+
+    def test_drawn_orcad_passives_stay_connected(self):
+        self.assert_drawn_passives_stay_connected(
+            "orcad", 1.27, (4, 6, 8, 10)
+        )
+        self.assert_drawn_passives_stay_connected(
+            "orcad", 0.889, (4, 6, 8, 10, 12), paper="A3"
+        )
+
+    def test_drawn_part_next_to_another_is_kept(self):
+        # The stock pins of two 200 mil parts 100 mil apart would touch.
+        document = fitz.open()
+        sheet = synthetic._Sheet(document)
+        unit = 1.27
+        nets = set()
+        for index, x in enumerate((50 * unit, 56 * unit)):
+            reference = f"R{index + 1}"
+            self.draw_part(sheet, "orcad", unit, reference, "1K1",
+                           (x, 50 * unit), 4, False)
+            for side in (0, 1):
+                name = f"SYN_{index}{'AB'[side]}"
+                pin = (x + 4 * side * unit, 50 * unit)
+                bottom = pin[1] + (10 * index + 4 * side + 4) * unit
+                self.draw_wire(sheet, "orcad", unit, name, [
+                    pin, (pin[0], bottom), (pin[0] + 12 * unit, bottom),
+                ])
+                nets.add(frozenset({(reference, 1, side), ("name", name)}))
+
+        converted = self.convert_drawing(document, "orcad")
+
+        self.assertEqual(kicad_connections(converted), nets)
+        self.assertEqual(
+            sorted(symbol["lib_id"] for symbol in converted.symbols),
+            ["Device:R", "pdf2kicad:1K1"],
+        )
 
 
 class SheetNamingTests(unittest.TestCase):

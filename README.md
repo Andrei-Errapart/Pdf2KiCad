@@ -120,7 +120,9 @@ two-terminal resistor, capacitor, inductor, and ferrite-bead bodies with the
 standard `Device:R`, `Device:C`, `Device:L`, and `Device:FerriteBead` symbols.
 Each required library definition is embedded once per sheet and shared by all
 matching instances. Four-pin filters, nonstandard pin-number pairs, and other
-multi-terminal magnetics are deliberately left unchanged.
+multi-terminal magnetics are deliberately left unchanged. So are units of a
+multi-unit part, and a part whose standard symbol, whose pins are 7.62 mm
+apart, would touch another net.
 
 ## Usage
 
