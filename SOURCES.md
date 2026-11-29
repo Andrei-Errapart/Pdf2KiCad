@@ -105,8 +105,9 @@ Everything not attributed below is invented:
   take Altium ordering codes, Consolas values and P headers" (P2, P3, R8
   and the passives), "pdf_dump: keep the short pins of Altium sheets
   printed scaled down" (the passives, C4, D1 and D2), "pdf2kicad: keep
-  passives connected with --kicad-rcl" and "pdf2kicad: keep both pins of
-  crystals drawn in separate pieces" (X1); beads
+  passives connected with --kicad-rcl", "pdf2kicad: keep both pins of
+  crystals drawn in separate pieces" (X1) and "pdf2kicad: keep lengthened
+  pins on their nets" (P1, P2 and J1); beads
   Pdf2KiCad-4ic (dual-row header numbering), -gvs, -sxq, -0yo, -xyc,
   -vqz, -506, -9dt, -om9 and -9ji; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts

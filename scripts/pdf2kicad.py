@@ -4746,7 +4746,11 @@ def _pin_for_output(
         0.01,
         transform.delta(pin.get("length", _distance(hot, other))),
     )
-    if minimum_length is None or current_length >= minimum_length - 0.01:
+    if (
+        minimum_length is None
+        or pin.get("as_drawn")
+        or current_length >= minimum_length - 0.01
+    ):
         return hot, current_length
 
     dx, dy = other[0] - hot[0], other[1] - hot[1]
@@ -4877,8 +4881,8 @@ def _wire_keeps_point(
 
 @dataclass
 class PinRelocation:
-    native_moves: dict[tuple[float, float], tuple[float, float]]
     # Keyed by the emitted point, which is where KiCad connects things.
+    native_moves: dict[tuple[int, int], tuple[float, float]]
     standard_moves: dict[tuple[int, int], tuple[float, float]]
     object_moves: dict[tuple[float, float], tuple[float, float]]
     bridges: list[dict]
@@ -4900,7 +4904,7 @@ def _pin_relocations(
     """Resolve native pin extension and stock Device pin relocation."""
     semantic = semantic or {}
     wires = semantic.get("wires", [])
-    pin_points: dict[tuple[float, float], dict] = {}
+    pin_points: dict[tuple[int, int], dict] = {}
     standard_pin_points: dict[tuple[int, int], dict] = {}
     standard_pin_pairs = set()
     pin_owners = []
@@ -4955,29 +4959,19 @@ def _pin_relocations(
                     })
                 continue
             record = pin_points.setdefault(
-                _pin_point_key(old_hot),
-                {"old": old_hot, "outputs": []},
+                emitted_key,
+                {"old": old_hot, "outputs": {}},
             )
-            if not any(
-                _point_close(new_hot, output, 0.001)
-                for output in record["outputs"]
-            ):
-                record["outputs"].append(new_hot)
+            record["outputs"].setdefault(emitted(new_hot), new_hot)
         if component.get("standard_passive") and len(original_pin_keys) == 2:
             standard_pin_pairs.add(tuple(sorted(original_pin_keys)))
 
     # A nonstandard symbol pin can share the recovered hotpoint of a stock
     # Device pin. Keep that old point as the native symbol's anchor so its own
     # pin-length adjustment gets a bridge instead of silently disconnecting.
-    for record in pin_points.values():
-        if emitted(record["old"]) not in standard_pin_points:
-            continue
-        old_hot = record["old"]
-        if not any(
-            _point_close(old_hot, output, 0.001)
-            for output in record["outputs"]
-        ):
-            record["outputs"].append(old_hot)
+    for key, record in pin_points.items():
+        if key in standard_pin_points:
+            record["outputs"].setdefault(key, record["old"])
 
     native_moves = {}
     bridges = []
@@ -5001,24 +4995,14 @@ def _pin_relocations(
         seen_bridges.add(bridge_key)
 
     for key, record in pin_points.items():
-        old_hot = record["old"]
         outputs = record["outputs"]
-        if all(_point_close(old_hot, output, 0.001) for output in outputs):
+        if set(outputs) == {key}:
             continue
-        stationary = next(
-            (
-                output
-                for output in outputs
-                if _point_close(old_hot, output, 0.001)
-            ),
-            None,
-        )
-        anchor = stationary or outputs[0]
+        anchor = outputs.get(key) or next(iter(outputs.values()))
         native_moves[key] = anchor
-        for output in outputs:
-            if _point_close(anchor, output, 0.001):
-                continue
-            add_bridge(anchor, output)
+        for output in outputs.values():
+            if output != anchor:
+                add_bridge(anchor, output)
 
     suppressed_wires = {
         _wire_key(wire)
@@ -5075,9 +5059,11 @@ def _pin_relocations(
                 anchored_standard_points.add(key)
                 add_bridge(old_hot, new_hot)
 
-    object_moves = dict(native_moves)
+    object_moves = {}
     for point in named_points + junctions + no_connects:
         key = emitted(point)
+        if key in native_moves:
+            object_moves[_pin_point_key(point)] = native_moves[key]
         if key not in standard_moves:
             continue
         if key in anchored_standard_points:
@@ -5102,9 +5088,8 @@ def _wire_with_relocated_pins(
     relocation: PinRelocation,
 ) -> dict:
     def relocated_endpoint(point: tuple[float, float]) -> tuple[float, float]:
-        standard_point = relocation.standard_moves.get(
-            _emitted_point(relocation.transform, point)
-        )
+        key = _emitted_point(relocation.transform, point)
+        standard_point = relocation.standard_moves.get(key)
         if standard_point is not None and _wire_endpoint_can_move(
             wire,
             point,
@@ -5113,7 +5098,7 @@ def _wire_with_relocated_pins(
             relocation.attached_points,
         ):
             return standard_point
-        return _relocated_point(point, relocation.native_moves)
+        return relocation.native_moves.get(key, point)
 
     start = relocated_endpoint((wire["start"]["x"], wire["start"]["y"]))
     end = relocated_endpoint((wire["end"]["x"], wire["end"]["y"]))
@@ -5127,9 +5112,16 @@ def _wire_with_relocated_pins(
 def _emitted_nets(
     semantic: dict,
     relocation: PinRelocation,
+    *,
+    strict: bool = False,
 ) -> set[frozenset[int]]:
     """Group a page's pins, power ports and labels, numbered in that order,
-    the way KiCad connects them."""
+    the way KiCad connects them.
+
+    With ``strict`` a pin that ends on the middle of a wire counts as
+    connected too, which KiCad does not do but the drawing suggests, and
+    no-connects and wires are grouped along, numbered last.
+    """
 
     def emitted(point: tuple[float, float]) -> tuple[int, int]:
         return _emitted_point(relocation.transform, point)
@@ -5145,7 +5137,17 @@ def _emitted_nets(
         item["point"]
         for item in semantic["global_labels"] + semantic["local_labels"]
     ])
-    junctions = moved(semantic.get("junctions", []))
+    no_connects = moved(semantic.get("no_connects", []))
+    pins = [emitted(point) for point in relocation.hotpoints]
+    # Only these also connect to the middle of a wire.
+    joints = labels + moved(semantic.get("junctions", []))
+    if strict:
+        joints += pins
+    rows: dict[int, list[tuple[int, int]]] = {}
+    columns: dict[int, list[tuple[int, int]]] = {}
+    for point in joints:
+        columns.setdefault(point[0], []).append(point)
+        rows.setdefault(point[1], []).append(point)
     parent: dict[tuple[int, int], tuple[int, int]] = {}
 
     def find(point: tuple[int, int]) -> tuple[int, int]:
@@ -5159,22 +5161,165 @@ def _emitted_nets(
         for wire in semantic["wires"]
         if _wire_key(wire) not in relocation.suppressed_wires
     ]
+    wire_starts = []
     for wire in wires + relocation.bridges:
         start, end = (
             emitted((wire[end]["x"], wire[end]["y"]))
             for end in ("start", "end")
         )
+        wire_starts.append(start)
         parent[find(end)] = find(start)
-        # Only these also connect to the middle of a wire.
-        for point in labels + junctions:
+        if start[1] == end[1]:
+            in_line = rows.get(start[1], [])
+        elif start[0] == end[0]:
+            in_line = columns.get(start[0], [])
+        else:
+            in_line = joints
+        for point in in_line:
             if _on_emitted_segment(point, start, end):
                 parent[find(point)] = find(start)
 
     nets: dict[tuple[int, int], set[int]] = {}
-    pins = [emitted(point) for point in relocation.hotpoints]
-    for member, point in enumerate(pins + power + labels):
+    members = pins + power + labels
+    if strict:
+        members += no_connects + wire_starts[:len(wires)]
+    for member, point in enumerate(members):
         nets.setdefault(find(point), set()).add(member)
     return {frozenset(net) for net in nets.values()}
+
+
+def _apply_where_faithful(
+    changes: list,
+    apply: Callable,
+    undo: Callable,
+    faithful: Callable[[], bool],
+) -> None:
+    """Apply the changes, except those that make the page unfaithful."""
+    for change in changes:
+        apply(change)
+    if not changes or faithful():
+        return
+    for change in changes:
+        undo(change)
+    if len(changes) > 1:
+        middle = len(changes) // 2
+        _apply_where_faithful(changes[:middle], apply, undo, faithful)
+        _apply_where_faithful(changes[middle:], apply, undo, faithful)
+
+
+def _undo_unfaithful_pin_lengths(
+    semantic: dict,
+    transform: CoordinateTransform,
+    multi_unit_groups: dict[str, list[dict]],
+) -> None:
+    """Leave a pin as long as drawn where lengthening it would change a net.
+
+    A pin that is drawn out to fit its number can end beyond a label or a
+    junction on its wire, or reach another net.  Nor can a wire square to the
+    pin follow its end, unless the pin at its other end goes the same way.
+    Pins that go together are lengthened together or not at all.
+    """
+    def recovered(component: dict) -> dict:
+        """The part without the stock symbol that may replace it."""
+        return {
+            key: value for key, value in component.items()
+            if not key.startswith("standard_")
+        }
+
+    components = [recovered(part) for part in semantic["components"]]
+    groups = {
+        reference: [recovered(unit) for unit in units]
+        for reference, units in multi_unit_groups.items()
+    }
+
+    def relocate() -> PinRelocation:
+        return _pin_relocations(components, transform, groups, semantic)
+
+    def nets() -> list[set[frozenset[int]]]:
+        relocation = relocate()
+        return [
+            _emitted_nets(semantic, relocation, strict=strict)
+            for strict in (False, True)
+        ]
+
+    def emitted(end: dict) -> tuple[int, int]:
+        return _emitted_point(transform, (end["x"], end["y"]))
+
+    relocation = relocate()
+    moves = relocation.native_moves
+    if not moves:
+        return
+    shifts = {}
+    pins_at: dict[tuple[int, int], list[dict]] = {}
+    for point, new_hot in moves.items():
+        x, y = _emitted_point(transform, new_hot)
+        shifts[point] = (x - point[0], y - point[1])
+        pins_at[point] = []
+    stuck = set()
+    pins = [pin for part in components for pin in part.get("pins", [])]
+    for pin, new_hot in zip(pins, relocation.hotpoints):
+        point = emitted(pin["hot"])
+        if point not in moves:
+            continue
+        pins_at[point].append(pin)
+        # Pins that meet at a right angle would be joined by a slanted wire.
+        x, y = _emitted_point(transform, new_hot)
+        if (x - point[0] != shifts[point][0]
+                and y - point[1] != shifts[point][1]):
+            stuck.add(point)
+    together = {point: [point] for point in moves}
+    for wire in semantic["wires"]:
+        ends = {end: emitted(wire[end]) for end in ("start", "end")}
+        held = [
+            point for end, point in ends.items()
+            if point in moves and not _wire_endpoint_can_move(
+                wire,
+                (wire[end]["x"], wire[end]["y"]),
+                moves[point],
+                transform,
+                relocation.attached_points,
+            )
+        ]
+        if held and shifts.get(ends["start"]) == shifts.get(ends["end"]):
+            # The wire moves as a whole.
+            first, second = together[ends["start"]], together[ends["end"]]
+            if first is not second:
+                first.extend(second)
+                together.update(dict.fromkeys(second, first))
+        else:
+            stuck.update(held)
+
+    def keep(points: list[tuple[int, int]]) -> None:
+        for point in points:
+            for pin in pins_at[point]:
+                pin["as_drawn"] = True
+
+    def lengthen(points: list[tuple[int, int]]) -> None:
+        for point in points:
+            for pin in pins_at[point]:
+                del pin["as_drawn"]
+
+    keep(list(moves))
+    drawn_nets, strict_drawn_nets = nets()
+
+    def faithful() -> bool:
+        # KiCad must connect all that it would with the pins as drawn, and
+        # nothing that the drawing does not connect.
+        new_nets, strict_nets = nets()
+        return strict_nets == strict_drawn_nets and all(
+            any(net <= new_net for new_net in new_nets)
+            for net in drawn_nets - new_nets
+        )
+
+    _apply_where_faithful(
+        [
+            points for point, points in together.items()
+            if points[0] == point and stuck.isdisjoint(points)
+        ],
+        lengthen,
+        keep,
+        faithful,
+    )
 
 
 def _undo_unfaithful_passives(
@@ -5220,25 +5365,15 @@ def _undo_unfaithful_passives(
         )
         return before == after
 
-    def replace(parts: list[tuple[dict, dict]]) -> None:
-        for component, stock_symbol in parts:
-            component.update(stock_symbol)
-        if not parts or same_nets():
-            return
-        for component, _stock_symbol in parts:
-            remove_stock_symbol(component)
-        if len(parts) > 1:
-            middle = len(parts) // 2
-            replace(parts[:middle])
-            replace(parts[middle:])
-
     stock_symbols = [
         (component, remove_stock_symbol(component)) for component in replaced
     ]
-    replace([
-        (component, stock_symbol) for component, stock_symbol in stock_symbols
-        if not component.get("multi_unit")
-    ])
+    _apply_where_faithful(
+        [part for part in stock_symbols if not part[0].get("multi_unit")],
+        lambda part: part[0].update(part[1]),
+        lambda part: remove_stock_symbol(part[0]),
+        same_nets,
+    )
 
 
 def _has_symmetric_two_pin_geometry(component: dict) -> bool:
@@ -6123,6 +6258,11 @@ def convert_pdf_bytes(
         for power in record["semantic"]["power_ports"]:
             power["reference"] = f"#PWR{power_number:04d}"
             power_number += 1
+    # All pages first: each that has a unit of a part gets its whole symbol.
+    for record in page_records:
+        _undo_unfaithful_pin_lengths(
+            record["semantic"], record["transform"], multi_unit_groups
+        )
     for record in page_records:
         index = record["index"]
         page = record["page"]

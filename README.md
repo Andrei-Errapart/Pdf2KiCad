@@ -45,7 +45,9 @@ designators remain pins rather than becoming bodyless components. A
 designator that several bodies claim stays with one that has pins, or else
 with the nearest; the other pinless bodies, such as block-diagram boxes, stay
 graphics. A pin number is read beside its pin or, as some connector symbols
-print it, inside the body on the pin's row. Segmented round outlines used by
+print it, inside the body on the pin's row. A pin too short for its number is
+drawn out, unless that would change what it connects to, as when a label sits
+on its wire closer than the added length. Segmented round outlines used by
 ground points and testpoints are absorbed into their symbols instead of being
 emitted as standalone graphics.
 

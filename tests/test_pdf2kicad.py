@@ -4,10 +4,12 @@
 
 import argparse
 import copy
+import dataclasses
 import io
 import json
 import math
 import random
+import re
 import sys
 import tempfile
 import unittest
@@ -625,6 +627,7 @@ class StandardPassiveConnectionTests(unittest.TestCase):
                 part, transform, infer_footprints=False, use_kicad_rcl=rcl
             )
         groups = pdf2kicad.detect_multi_units([semantic])
+        pdf2kicad._undo_unfaithful_pin_lengths(semantic, transform, groups)
         if rcl:
             pdf2kicad._undo_unfaithful_passives(semantic, transform, groups)
         return synthetic_checks.read_sheet("sheet", pdf2kicad.render_page(
@@ -911,8 +914,8 @@ class StandardPassiveConnectionTests(unittest.TestCase):
         })
 
     def test_part_is_replaced_though_its_own_pins_would_lose_a_label(self):
-        # Without the option pin 1 is drawn out to fit its number, and drags
-        # the end of a wire that runs square to it.
+        # Drawn out to fit its number, pin 1 would drag the end of a wire that
+        # runs square to it.
         sheet = self.emit(
             [self.part("L2", (60.0, 50.0), (70.15, 50.0), (0.6, 2.0))],
             [wire(60.0, 50.0, 60.0, 40.0), wire(70.15, 50.0, 80.0, 50.0)],
@@ -1131,6 +1134,648 @@ class StandardPassiveConnectionTests(unittest.TestCase):
             sorted(symbol["lib_id"] for symbol in converted.symbols),
             ["Device:R", "pdf2kicad:1K1"],
         )
+
+
+class LengthenedPinConnectionTests(unittest.TestCase):
+    """A pin drawn out to fit its number must connect as it was drawn."""
+
+    # The pins of these parts are 2.54 mm long and have two-digit numbers,
+    # for which they are drawn out by 1.27 mm.
+    ADDED = 1.27
+    WAYS = ((-1, 0), (1, 0), (0, -1), (0, 1))
+
+    label = staticmethod(StandardPassiveConnectionTests.label)
+    power = staticmethod(StandardPassiveConnectionTests.power)
+
+    @staticmethod
+    def ic(reference, pins, length=2.54):
+        """An example IC; ``pins`` gives the free end of each pin and the way
+        it points, by pin number."""
+        inner = {
+            number: (x - dx * length, y - dy * length)
+            for number, (x, y, dx, dy) in pins.items()
+        }
+        xs, ys = zip(*inner.values())
+        return {
+            "reference": reference,
+            "value": f"EXAMPLE-{reference}",
+            "bbox": {
+                "x0": min(xs) - 5, "y0": min(ys) - 5,
+                "x1": max(xs) + 5, "y1": max(ys) + 5,
+            },
+            "body_lines": [],
+            "pins": [
+                {
+                    "number": number,
+                    "name": f"IO{number}",
+                    "hot": {"x": x, "y": y},
+                    "other": {"x": inner[number][0], "y": inner[number][1]},
+                    "length": length,
+                }
+                for number, (x, y, _dx, _dy) in pins.items()
+            ],
+        }
+
+    @staticmethod
+    def along(way, distance, across=0.0):
+        """A point that far from the end of pin 11 of ``two_pins``."""
+        dx, dy = way
+        return (
+            round(80.0 + dx * distance - dy * across, 3),
+            round(60.0 + dy * distance + dx * across, 3),
+        )
+
+    def pins(self, way, distance, numbers, back=False, apart=10.0):
+        """The pins of an IC in a row, the first one at ``distance``."""
+        dx, dy = (-way[0], -way[1]) if back else way
+        return {
+            number: (*self.along(way, distance, apart * index), dx, dy)
+            for index, number in enumerate(numbers)
+        }
+
+    def two_pins(self, way):
+        """An IC whose pins 11 and 12, 10 mm apart, point ``way``."""
+        return self.ic("U3", self.pins(way, 0, ("11", "12")))
+
+    def facing_pins(self, way, distance, length=2.54):
+        """An IC whose pin 21 faces pin 11 of the other one."""
+        return self.ic(
+            "U4", self.pins(way, distance, ("21", "22"), True, 30.0), length
+        )
+
+    def two_wires(self, way):
+        return [
+            wire(*self.along(way, 0, across), *self.along(way, 12, across))
+            for across in (0.0, 10.0)
+        ]
+
+    @staticmethod
+    def connections(sheet):
+        """As ``kicad_connections``, but with the pins of a part told apart
+        by number, and with no-connects."""
+        return kicad_connections(dataclasses.replace(
+            sheet,
+            symbols=[
+                {**symbol, "reference": f"{symbol['reference']}.{number}",
+                 "pins": {number: point}}
+                for symbol in sheet.symbols
+                for number, point in symbol["pins"].items()
+            ],
+            power=sheet.power + [
+                (f"no-connect {index}", "", point)
+                for index, point in enumerate(sheet.no_connects)
+            ],
+        ))
+
+    def assert_connects_as_drawn(self, parts, wires, kept=(), **options):
+        """Compare with the same page with no pin drawn out; return the sheet.
+
+        ``kept`` names the pins of the ICs that must stay as long as drawn.
+        """
+        emit = StandardPassiveConnectionTests.emit
+        for rcl in (True, False):
+            with mock.patch.object(
+                pdf2kicad, "_minimum_pin_length", return_value=0.0
+            ):
+                drawn = emit(parts, wires, rcl=rcl, **options)
+            sheet = emit(parts, wires, rcl=rcl, **options)
+
+            self.assertEqual(self.connections(sheet), self.connections(drawn))
+            ends = {pin[:2]: pin[2] for pin in drawn.pins}
+            self.assertEqual(
+                {
+                    f"{reference}.{number}"
+                    for reference, number, end in sheet.pins
+                    if reference.startswith("U")
+                    and end == ends[reference, number]
+                },
+                set(kept),
+            )
+            for start, end in set(sheet.wires) - set(drawn.wires):
+                self.assertIn(
+                    0, (end[0] - start[0], end[1] - start[1]), "tilted wire"
+                )
+        return sheet
+
+    def test_label_closer_than_the_added_length_stays_on_the_pins_net(self):
+        transform = pdf2kicad.coordinate_transform("A4")
+        for way in self.WAYS:
+            for kind in ("global_labels", "local_labels"):
+                with self.subTest(way=way, kind=kind):
+                    points = [
+                        self.along(way, 1.17), self.along(way, 0.4, 10),
+                        self.along(way, 12, 10),
+                    ]
+                    sheet = self.assert_connects_as_drawn(
+                        [self.two_pins(way)],
+                        self.two_wires(way),
+                        kept=["U3.11", "U3.12"],
+                        **{kind: [
+                            self.label(name, *point)
+                            for name, point in zip(
+                                ("NET_A", "NET_B", "NET_C"), points
+                            )
+                        ]},
+                    )
+                    self.assertEqual(
+                        [point for _kind, _name, point in sheet.labels],
+                        [
+                            pdf2kicad._emitted_point(transform, point)
+                            for point in points
+                        ],
+                    )
+
+    def test_only_the_pin_with_a_close_label_stays_as_drawn(self):
+        for way in self.WAYS:
+            with self.subTest(way=way):
+                self.assert_connects_as_drawn(
+                    [self.two_pins(way)],
+                    self.two_wires(way),
+                    kept=["U3.11"],
+                    global_labels=[
+                        self.label("NET_A", *self.along(way, 0.8)),
+                        self.label("NET_B", *self.along(way, 2.0, 10)),
+                    ],
+                )
+
+    def test_several_labels_on_one_wire_are_all_kept(self):
+        for way in self.WAYS:
+            for first, second, kept in (
+                (0.4, 0.9, ["U3.11"]), (0.9, 6.0, ["U3.11"]),
+                (6.0, 0.9, ["U3.11"]), (1.4, 6.0, []),
+            ):
+                with self.subTest(way=way, first=first, second=second):
+                    self.assert_connects_as_drawn(
+                        [self.two_pins(way)],
+                        self.two_wires(way),
+                        kept=kept,
+                        global_labels=[
+                            self.label("NET_A", *self.along(way, first)),
+                            self.label("NET_B", *self.along(way, second)),
+                        ],
+                    )
+
+    def test_label_at_either_end_of_the_added_length_is_kept(self):
+        for way in self.WAYS:
+            for distance in (0.0, self.ADDED):
+                with self.subTest(way=way, distance=distance):
+                    sheet = self.assert_connects_as_drawn(
+                        [self.two_pins(way)],
+                        self.two_wires(way),
+                        global_labels=[
+                            self.label("NET_A", *self.along(way, distance)),
+                        ],
+                    )
+                    self.assertIn(
+                        sheet.labels[0][2], sheet.symbols[0]["pins"].values()
+                    )
+
+    def test_objects_at_the_end_of_a_pin_without_a_wire_follow_it(self):
+        # OrCAD coordinates are not snapped: what KiCad finds at one point
+        # can lie some microns apart in the PDF.
+        for way in self.WAYS:
+            for off in (0.0, 0.003):
+                with self.subTest(way=way, off=off):
+                    ends = [self.along(way, off), self.along(way, off, 10)]
+                    self.assert_connects_as_drawn(
+                        [self.two_pins(way)],
+                        [],
+                        global_labels=[self.label("NET_A", *ends[0])],
+                        power_ports=[self.power("VDD", *ends[1])],
+                    )
+                    self.assert_connects_as_drawn(
+                        [self.two_pins(way)], [], no_connects=ends
+                    )
+
+    def test_wire_emitted_at_the_pin_follows_it(self):
+        for way in self.WAYS:
+            for off, beside in ((0.003, 0.0), (-0.003, 0.0), (0.0, 0.003)):
+                with self.subTest(way=way, off=off, beside=beside):
+                    end = self.along(way, 12, beside)
+                    self.assert_connects_as_drawn(
+                        [self.two_pins(way)],
+                        [wire(*self.along(way, off, beside), *end)],
+                        global_labels=[self.label("NET_A", *end)],
+                    )
+
+    def test_wire_square_to_the_pin_is_not_tilted(self):
+        for way in self.WAYS:
+            for distance in (0.5, 4.0, 6.0):
+                with self.subTest(way=way, distance=distance):
+                    self.assert_connects_as_drawn(
+                        [self.two_pins(way)],
+                        [wire(*self.along(way, 0), *self.along(way, 0, -6)),
+                         self.two_wires(way)[1]],
+                        kept=["U3.11"],
+                        global_labels=[
+                            self.label("NET_A", *self.along(way, 0, -distance)),
+                            self.label("NET_B", *self.along(way, 12, 10)),
+                        ],
+                    )
+
+    def test_wire_square_to_pins_that_go_together_goes_with_them(self):
+        for way in self.WAYS:
+            rows = [self.along(way, 0, across) for across in (0, 10, 20, 30)]
+            ends = [self.along(way, 9, across) for across in (0, 10, 20, 30)]
+            wires = [
+                wire(*rows[0], *rows[1]), wire(*rows[2], *rows[1]),
+                wire(*rows[2], *ends[2]), wire(*rows[3], *ends[3]),
+            ]
+            for name, label, longer, kept in (
+                ("", ends[2], 0, []),
+                ("a label on a wire", self.along(way, 0, 4), 0,
+                 ["U3.11", "U3.12", "U3.13"]),
+                ("a label close to the last pin", self.along(way, 0.9, 20), 0,
+                 ["U3.11", "U3.12", "U3.13"]),
+                ("a longer pin", ends[2], 1, ["U3.11", "U3.12", "U3.13"]),
+            ):
+                with self.subTest(way=way, name=name):
+                    pins = self.pins(way, 0, ("11", "12", "13", "14"))
+                    part = self.ic("U3", pins)
+                    last = part["pins"][2]
+                    last["length"] += longer
+                    last["other"]["x"] -= longer * way[0]
+                    last["other"]["y"] -= longer * way[1]
+                    self.assert_connects_as_drawn(
+                        [part],
+                        wires,
+                        kept=kept,
+                        junctions=[rows[2]],
+                        global_labels=[self.label("NET_A", *label),
+                                       self.label("NET_B", *ends[3])],
+                    )
+
+    def test_pin_where_two_wires_meet_is_kept(self):
+        for way in self.WAYS:
+            with self.subTest(way=way):
+                corner = self.along(way, 0)
+                ends = [self.along(way, 9), self.along(way, 0, -6)]
+                self.assert_connects_as_drawn(
+                    [self.two_pins(way)],
+                    [wire(*corner, *ends[0]), wire(*ends[1], *corner)],
+                    kept=["U3.11"],
+                    junctions=[corner],
+                    global_labels=[
+                        self.label("NET_A", *ends[0]),
+                        self.label("NET_B", *ends[1]),
+                    ],
+                )
+
+    def test_pin_that_ends_on_a_wire_is_kept(self):
+        # Without a junction KiCad does not connect it, but it must not pass
+        # the wire either.
+        for way in self.WAYS:
+            for junctions in ([self.along(way, 0)], []):
+                with self.subTest(way=way, junctions=junctions):
+                    end = self.along(way, 0, -6)
+                    self.assert_connects_as_drawn(
+                        [self.two_pins(way)],
+                        [wire(*end, *self.along(way, 0, 4))],
+                        kept=["U3.11"],
+                        junctions=junctions,
+                        global_labels=[self.label("NET_A", *end)],
+                    )
+
+    def test_junction_at_the_pin_is_kept_though_a_pin_bypasses_it(self):
+        # The pin's wire leads around to the end of another pin, which is on
+        # the middle of the wire that the junction joins.
+        for way in self.WAYS:
+            with self.subTest(way=way):
+                corners = [
+                    self.along(way, 0), self.along(way, 5),
+                    self.along(way, 5, -4), self.along(way, 0, -4),
+                ]
+                end = self.along(way, 0, -6)
+                self.assert_connects_as_drawn(
+                    [self.two_pins(way), self.ic("U4", {
+                        "1": (*corners[-1], *way),
+                        "2": (*self.along(way, 0, -20), *way),
+                    })],
+                    [wire(*end, *self.along(way, 0, 4))] + [
+                        wire(*start, *stop)
+                        for start, stop in zip(corners, corners[1:])
+                    ],
+                    kept=["U3.11", "U4.1", "U4.2"],
+                    junctions=corners[:1],
+                    global_labels=[self.label("NET_A", *end)],
+                )
+
+    def test_pin_drawn_out_to_the_end_of_the_wire_it_lies_on(self):
+        # The wire starts on the pin, so that KiCad would not connect the
+        # pin as drawn; drawn out, it ends where the wire does.
+        for way in self.WAYS:
+            with self.subTest(way=way):
+                corner = self.along(way, self.ADDED)
+                end = self.along(way, self.ADDED, -6)
+                sheet = StandardPassiveConnectionTests.emit(
+                    [self.two_pins(way)],
+                    [wire(*self.along(way, -0.5), *corner),
+                     wire(*corner, *end)],
+                    rcl=False,
+                    global_labels=[self.label("NET_A", *end)],
+                )
+                self.assertIn(
+                    frozenset({("U3.11", 1, 0), ("name", "NET_A")}),
+                    self.connections(sheet),
+                )
+
+    def test_branch_closer_than_the_added_length_is_kept(self):
+        for way in self.WAYS:
+            for distance, kept in (
+                (0.9, ["U3.11"]), (self.ADDED, []), (1.9, []),
+            ):
+                with self.subTest(way=way, distance=distance):
+                    branch = self.along(way, distance)
+                    end = self.along(way, distance, -6)
+                    self.assert_connects_as_drawn(
+                        [self.two_pins(way)],
+                        [*self.two_wires(way), wire(*branch, *end)],
+                        kept=kept,
+                        junctions=[branch],
+                        global_labels=[self.label("NET_A", *end)],
+                    )
+
+    def test_wire_shorter_than_the_added_length_stays_connected(self):
+        # It goes on after a split, with a label the pin will pass, or
+        # around a corner, or ends at a power port.
+        for way in self.WAYS:
+            end = self.along(way, 0.6)
+            cases = {
+                "split": ([wire(*end, *self.along(way, 9))], {
+                    "global_labels": [
+                        self.label("NET_A", *self.along(way, 1.0)),
+                        self.label("NET_B", *self.along(way, 9.0)),
+                    ],
+                }),
+                "corner": ([wire(*end, *self.along(way, 0.6, -5))], {
+                    "global_labels": [
+                        self.label("NET_A", *self.along(way, 0.6, -3)),
+                    ],
+                }),
+                "port": ([], {"power_ports": [self.power("VDD", *end)]}),
+            }
+            for name, (wires, objects) in cases.items():
+                with self.subTest(way=way, name=name):
+                    self.assert_connects_as_drawn(
+                        [self.two_pins(way)],
+                        [wire(*self.along(way, 0), *end), *wires],
+                        **objects,
+                    )
+
+    def test_pin_is_kept_where_its_short_wire_would_cover_another_net(self):
+        # Drawn out past the corner, the pin would take its wire back over
+        # the end of another one.
+        for way in self.WAYS:
+            with self.subTest(way=way):
+                end, other = self.along(way, 0.6), self.along(way, 1.0)
+                self.assert_connects_as_drawn(
+                    [self.two_pins(way)],
+                    [wire(*self.along(way, 0), *end),
+                     wire(*end, *self.along(way, 0.6, -5)),
+                     wire(*other, *self.along(way, 1.0, 5))],
+                    kept=["U3.11"],
+                    global_labels=[
+                        self.label("NET_A", *self.along(way, 0.6, -5)),
+                        self.label("NET_B", *other),
+                    ],
+                )
+
+    def test_pin_is_not_drawn_out_to_another_net(self):
+        for way in self.WAYS:
+            end = self.along(way, self.ADDED)
+            passing = wire(*self.along(way, self.ADDED, -4),
+                           *self.along(way, self.ADDED, 4))
+            cases = {
+                "wire end": ([wire(*end, *self.along(way, 9))], {}),
+                "wire": ([passing], {}),
+                "slanted wire": ([wire(*self.along(way, self.ADDED - 3, -3),
+                                       *self.along(way, self.ADDED + 3, 3))],
+                                 {}),
+                "junction": ([passing], {"junctions": [end]}),
+                "label": ([], {"global_labels": [self.label("NET_A", *end)]}),
+                "port": ([], {"power_ports": [self.power("GND", *end)]}),
+                "no-connect": ([], {"no_connects": [end]}),
+            }
+            for name, (wires, objects) in cases.items():
+                with self.subTest(way=way, name=name):
+                    self.assert_connects_as_drawn(
+                        [self.two_pins(way)], wires, kept=["U3.11"], **objects
+                    )
+
+    def test_pin_is_not_drawn_out_to_a_pin(self):
+        for way in self.WAYS:
+            for distance, length, kept in (
+                # Drawn out, both would end half-way.
+                (2 * self.ADDED, 2.54, ["U4.21"]),
+                # The other pin is long enough as it is.
+                (self.ADDED, 5.08, ["U3.11", "U4.21", "U4.22"]),
+            ):
+                with self.subTest(way=way, distance=distance):
+                    self.assert_connects_as_drawn(
+                        [self.two_pins(way),
+                         self.facing_pins(way, distance, length)],
+                        [],
+                        kept=kept,
+                    )
+
+    def test_pins_end_to_end_stay_connected(self):
+        for way in self.WAYS:
+            end = self.along(way, 0, -6)
+            for wires, labels, kept in (
+                ([], [], []),
+                ([wire(*self.along(way, 0), *end)],
+                 [self.label("NET_A", *end)], ["U3.11", "U4.21"]),
+            ):
+                with self.subTest(way=way, wires=len(wires)):
+                    self.assert_connects_as_drawn(
+                        [self.two_pins(way), self.facing_pins(way, 0)],
+                        wires,
+                        kept=kept,
+                        global_labels=labels,
+                    )
+
+    def test_pins_that_meet_at_a_right_angle_are_kept(self):
+        # A wire between their ends would lie slanted.
+        for way in self.WAYS:
+            across = (-way[1], way[0])
+            with self.subTest(way=way):
+                self.assert_connects_as_drawn(
+                    [self.two_pins(way), self.ic("U4", {
+                        "21": (*self.along(way, 0), *across),
+                        "22": (*self.along(way, 30), *across),
+                    })],
+                    [],
+                    kept=["U3.11", "U4.21"],
+                )
+
+    def test_pin_is_drawn_out_from_a_pin_that_stays(self):
+        # What is at that pin stays, and a wire joins the two pins' ends.
+        for way in self.WAYS:
+            with self.subTest(way=way):
+                end = self.along(way, 0, -6)
+                self.assert_connects_as_drawn(
+                    [self.two_pins(way), self.facing_pins(way, 0, 5.08)],
+                    [wire(*end, *self.along(way, 0, 4))],
+                    kept=["U4.21", "U4.22"],
+                    junctions=[self.along(way, 0)],
+                    global_labels=[self.label("NET_A", *end)],
+                )
+
+    def test_pins_that_face_each_other_on_a_short_wire_stay_connected(self):
+        # Drawn out, each reaches past the middle of the wire.
+        for way in self.WAYS:
+            for distance, kept in (
+                (None, []), (0.5, ["U3.11"]), (1.0, ["U3.11", "U4.21"]),
+            ):
+                with self.subTest(way=way, distance=distance):
+                    self.assert_connects_as_drawn(
+                        [self.two_pins(way), self.facing_pins(way, 2.0)],
+                        [wire(*self.along(way, 0), *self.along(way, 2.0))],
+                        kept=kept,
+                        global_labels=[] if distance is None else [
+                            self.label("NET_A", *self.along(way, distance)),
+                        ],
+                    )
+
+    def test_pin_wired_to_a_replaced_passive_stays_as_drawn(self):
+        self.assert_connects_as_drawn(
+            [self.two_pins((-1, 0)),
+             StandardPassiveConnectionTests.part(
+                 "R5", (74.0, 60.0), (64.0, 60.0)
+             )],
+            [wire(80.0, 60.0, 74.0, 60.0), wire(64.0, 60.0, 60.0, 60.0)],
+            kept=["U3.11"],
+            global_labels=[self.label("NET_A", 79.1, 60.0),
+                           self.label("NET_B", 60.0, 60.0)],
+        )
+
+    def test_passive_with_a_label_close_to_a_short_pin_is_replaced(self):
+        # Without the option the pin would be drawn out to fit its number.
+        for rcl in (False, True):
+            with self.subTest(rcl=rcl):
+                sheet = StandardPassiveConnectionTests.emit(
+                    [StandardPassiveConnectionTests.part(
+                        "L2", (60.0, 50.0), (70.15, 50.0), (1.5, 2.6)
+                    )],
+                    [wire(60.0, 50.0, 50.0, 50.0),
+                     wire(70.15, 50.0, 80.0, 50.0)],
+                    rcl=rcl,
+                    global_labels=[self.label("NET_A", 59.5, 50.0),
+                                   self.label("NET_B", 80.0, 50.0)],
+                )
+                self.assertEqual(
+                    sheet.symbols[0]["lib_id"] == "Device:L", rcl
+                )
+                self.assertEqual(self.connections(sheet), {
+                    frozenset({("L2.1", 1, 0), ("name", "NET_A")}),
+                    frozenset({("L2.2", 1, 0), ("name", "NET_B")}),
+                })
+
+    def test_passives_left_as_recovered_keep_a_label_close_to_a_pin(self):
+        # The stock symbol of R1 would cover another label, and R5 has units.
+        # Pins as unequal as these are drawn out.
+        part = StandardPassiveConnectionTests.part
+        for rcl in (False, True):
+            with self.subTest(rcl=rcl):
+                sheet = StandardPassiveConnectionTests.emit(
+                    [part("R1", (50.0, 50.0), (53.7, 50.0), (0.6, 1.4)),
+                     part("R5A", (50.0, 60.0), (60.0, 60.0), (0.6, 2.0)),
+                     part("R5B", (50.0, 70.0), (60.0, 70.0), (0.6, 2.0))],
+                    [wire(50.0, 50.0, 40.0, 50.0),
+                     wire(53.7, 50.0, 53.7, 40.0),
+                     wire(54.5, 45.0, 54.5, 50.0),
+                     wire(50.0, 60.0, 40.0, 60.0),
+                     wire(50.0, 70.0, 40.0, 70.0)],
+                    rcl=rcl,
+                    global_labels=[
+                        self.label("NET_A", 49.0, 50.0),
+                        self.label("NET_B", 54.5, 50.0),
+                        self.label("NET_C", 49.0, 60.0),
+                        self.label("NET_D", 49.0, 70.0),
+                    ],
+                )
+                self.assertFalse([
+                    symbol for symbol in sheet.symbols
+                    if symbol["lib_id"].startswith("Device:")
+                ])
+                connections = self.connections(sheet)
+                for reference, unit, name in (
+                    ("R1.1", 1, "NET_A"), ("R5.1", 1, "NET_C"),
+                    ("R5.1", 2, "NET_D"),
+                ):
+                    self.assertIn(
+                        frozenset({(reference, unit, 0), ("name", name)}),
+                        connections,
+                    )
+
+    def test_drawn_units_have_the_same_pins_on_every_page(self):
+        # A library symbol is written whole on every page that has a unit of
+        # it, and what is on each page decides how long its unit's pins are.
+        unit = 1.27
+        # Where the label of a pin's wire starts, in steps from the pin.
+        labels = {
+            "A": {"11": 0.5, "12": 4, "13": 4},
+            "B": {"14": 4, "15": 0.75, "16": 0.5},
+        }
+        for flavor, draw_box, draw_label, color in (
+            ("altium", synthetic._altium_box, synthetic._altium_net_label,
+             synthetic.ALTIUM_WIRE),
+            ("orcad", synthetic._orcad_box, synthetic._orcad_label,
+             synthetic.ORCAD_WIRE),
+        ):
+            document = fitz.open()
+            for suffix, offsets in labels.items():
+                sheet = synthetic._Sheet(document)
+                ends = {
+                    number: (58 * unit, (42 + 6 * row) * unit)
+                    for row, number in enumerate(offsets)
+                }
+                draw_box(
+                    sheet, f"U7{suffix}", "SYN-TWIN",
+                    (40 * unit, 38 * unit, 56 * unit, 58 * unit),
+                    [(number, f"IO{number}", ends[number])
+                     for number in offsets],
+                )
+                for number, (x, y) in ends.items():
+                    sheet.line(color, x, y, x + 14 * unit, y)
+                    draw_label(sheet, f"SYN_{number}",
+                               x + offsets[number] * unit, y)
+            for rcl in (False, True):
+                with self.subTest(flavor=flavor, rcl=rcl):
+                    files, summary = pdf2kicad.convert_pdf_bytes(
+                        document.tobytes(no_new_id=True), "units.pdf",
+                        flavor=flavor, paper="A4", use_kicad_rcl=rcl,
+                    )
+                    self.assertEqual(summary["multi_units"], {"U7": 2})
+                    definitions = set()
+                    for page, (suffix, offsets) in zip(
+                        summary["pages"], labels.items()
+                    ):
+                        text = files[page["sheet_file"]]
+                        self.assertEqual(
+                            self.connections(
+                                synthetic_checks.read_sheet("sheet", text)
+                            ),
+                            {
+                                frozenset({
+                                    (f"U7.{number}", "-AB".index(suffix), 0),
+                                    ("name", f"SYN_{number}"),
+                                })
+                                for number in offsets
+                            },
+                        )
+                        definitions.add(text[
+                            text.index("\t(lib_symbols\n"):
+                            text.index("\t(wire\n")
+                        ])
+                    (definition,) = definitions
+                    self.assertEqual(
+                        [
+                            length == "3.81" for length in
+                            re.findall(r"\(length (.*?)\)", definition)
+                        ],
+                        [False, True, True, True, False, False],
+                    )
 
 
 class SheetNamingTests(unittest.TestCase):
