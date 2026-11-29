@@ -1,7 +1,7 @@
 # Rescaling Altium sheets that were printed scaled down
 
-Status: proposed 2026-11-29, revised the same day after a review with
-Codex; for the owner's review
+Status: proposed 2026-11-29, revised the same day after two reviews (Codex,
+then a fresh agent); for the owner's review
 Tracking: beads `Pdf2KiCad-vqz`
 
 ## Goal
@@ -36,12 +36,14 @@ page instead of adjusting the limits.
   scale cannot be told safely, so they stay as printed unless the user gives
   it (decided by the owner on 2026-11-29). None of the public schematics is
   such a sheet.
-- Portrait sheets, and sheets that lie turned in the PDF. They stay as
-  printed; turned ones are not recovered well today either.
+- Portrait sheets, sheets that lie turned in the PDF, and several sheets on
+  one page. They stay as printed; turned ones are not recovered well today
+  either.
 - OrCAD. Its print factors are handled by `coordinate_transform`.
 - Moving full-size output onto KiCad's grid (`Pdf2KiCad-w3f`).
 - Bugs that rescaling only exposes: `Pdf2KiCad-506` (lengthened pins pass a
-  near label), `-9dt` (crystals), `-om9` (stacked parts' designators).
+  near label), `-9dt` (crystals), `-om9` (stacked parts' designators),
+  `-9vk` (rotated labels on a neighbouring wire).
 
 ## Approaches
 
@@ -74,9 +76,10 @@ Altium draws two nested rectangles around a sheet. The outer one has a fixed
 size for each of its 18 sheet styles (A4 to A0: 2 to 8 % smaller than the
 paper), and the inner one lies 20 units of 0.254 mm inside it; the
 python-altium project's `format.md` lists both (see `SOURCES.md`). All 28
-public pages have this border, the eight without wires too. It gives the
-scale to about 0.1 %, on its own and whatever the sheet's fonts, colors and
-grid are. Where there are wires, their grid gives it to 0.01 %.
+public pages have this border, the eight without wires too. On exact
+reprints it gives the scale to 0.04 %, whatever the sheet's fonts, colors and
+grid are, and the wire grid to 0.06 %. On prints with rounded coordinates
+both can be 0.15 % off.
 
 The first version of this design took the scale from the wire grid, the
 power ports' strokes and the text size instead. It was right on every public
@@ -93,34 +96,45 @@ A trial of the design below, with the output of kicad-cli for the nets, gave:
   full-size boards reprinted at 0.93, 0.9, 0.8, 0.733, 0.667, 0.6, 0.5, 0.41,
   0.35 and 0.31, also with all coordinates and widths rounded to 1/600 and
   1/300 inch (780 pages, none off by more than 0.15 %). At 0.97, 1.1, 1.41
-  and 2.0 every page was left alone. With the wires moved off the grid, at
-  full size and four reductions, 509 of 520 pages were right, 11 left alone
-  and none wrong.
-- Of 253,305 full-size custom sheets tried, 760 have a border that looks like
-  a standard sheet's printed smaller, all of them with a custom margin too.
-  Wires on the 1.27 mm grid keep all but 21 of those as printed; the 21 look
-  like sheets printed at half size, whose grid the wires fit as well.
+  and 2.0 every page was left alone. With the wires moved off the grid (by
+  random distances up to 0.4 mm, or onto a grid of 1, 0.8 or 0.5 mm), at full
+  size and four reductions, 509 of 520 pages were right, 11 left alone and
+  none wrong.
+- Of 253,305 full-size custom sheets tried (102 to 607 mm by 76 to 429 mm in
+  steps of 2.54 mm, with 13 margins from 1.27 to 10.16 mm), 760 have a
+  border that looks like a standard sheet's printed smaller, all of them
+  with a custom margin too. Wires on the 1.27 mm grid keep all but 21 of
+  those as printed; the 21 look like sheets printed at half size, whose grid
+  the wires fit as well.
 - The three full-size boards byte-identical.
 - Reprinted at 0.93, 0.9, 0.8, 0.733, 0.667, 0.6, 0.5, 0.41 and 0.35 and
   rescaled, all three have exactly the nets and net names of the originals,
   and the same counts of parts, pins, labels, ports, junctions and
-  no-connects and the same title-block fields. So do the two TE boards
-  printed off the middle of the page, on Letter, or with `--kicad-rcl`
-  against the original with that option. Today all nets of TE0725 and
-  TE0725LP, and 90 of ABrobot's 91, are lost or changed at 0.5 and below,
-  and 2 to 5 nets at 0.733. All no-connects are lost from 0.733 down.
+  no-connects and the same title-block fields. The nets, the number of parts
+  and the fields are also the originals' in 108 prints at 0.733, 0.6, 0.5 and
+  0.35 in the corners and the middle of A4 and Letter pages, and the nets
+  those of the two TE boards with `--kicad-rcl`. Today all nets of TE0725 and
+  TE0725LP, and 90 of ABrobot's 91, are lost or changed at 0.5 and below, and
+  2 to 5 nets at 0.733. All no-connects are lost from 0.733 down.
 - The same at 0.733 and 0.5 with coordinates and widths rounded to 1/600 and
   1/300 inch: 7 of 12 runs have the original nets, the others lose or change
   1 to 6 of 91 to 276.
 - WeAct: 57 components and 235 pins instead of 47 and 216; 9 unconnected
   pins instead of 30. Seven of the nine are `Pdf2KiCad-506`; at the other
-  two no wire is drawn. No net splits. 01Space: no net splits or merges.
+  two no wire is drawn. No net splits. 01Space: no net splits or merges, but
+  only just. From a scale of 0.78095 on, where 0.78088 is estimated, IO18 and
+  IO19 merge, because a rotated label lies as close to the next wire as to
+  its own (`Pdf2KiCad-9vk`, to be fixed first).
 - Both lose one node, the single pin their crystal had (X1, Y1). That is
   `Pdf2KiCad-9dt`: at full size the crystal's parts are not joined.
 
-Codex reproduced the first version's figures with an estimator of its own,
-but for details that are corrected here. The figures of this version are the
-author's alone.
+Two reviewers reproduced the figures with code of their own: Codex those of
+the first version, a fresh agent those of the second, which took the scale
+from the border. The second found that the trial held a rule the text
+lacked, that a sheet in the corner of a page lost parts to the title block's
+region, and that a scale given by the user broke nets; the rules below are
+corrected, and the figures above are from a trial of the corrected ones by
+the author alone.
 
 ## Design
 
@@ -134,23 +148,26 @@ rescaled one its outer border and, if found, the phase of its wire grid.
 
 ### Estimating the scale
 
-All lengths in millimetres as printed, coordinates as extracted.
+All lengths in millimetres as printed, coordinates as extracted, colors
+snapped to the Altium palette (a PDF/A converter prints navy as `#000081`).
 
 1. **Border.** Two nested rectangles, each drawn as one or as four lines that
    meet at its corners within 0.1 mm, of any color. The outer one is wider
    than tall, and its width and height, divided by those of one of Altium's
    18 sheet styles, agree within 0.5 %; their mean is the scale. The inner
    one lies 5.08 mm times the scale inside it on all four sides, within
-   0.1 mm or 2 %, whichever is more. None, or several that differ by more
-   than 1 %: the scale is 1.
-2. **Range.** Above 0.95 and below 0.3 the scale is 1.
+   0.1 mm or 2 %, whichever is more.
+2. **Range.** Borders below 0.3 are dropped: a symbol's fill and outline can
+   look like one. Then the scale is 1 if none is left, if any is above 0.95,
+   if they differ by more than 1 %, or if two lie side by side (several
+   sheets on one page). Of what is left, the widest outer rectangle counts.
 3. **Wire grid.** The distinct x and the distinct y of the ends of solid,
    axis-aligned navy strokes at least 0.1 mm times the scale wide, closed
    outlines excluded. From 12 of each on, their fit to a grid of pitch `p` is
    the length of the mean of `exp(2 pi i x/p)`, the lower of both axes.
    - The best fit to 1.27 mm times the scale, with the scale varied by up to
-     0.5 % in steps of 0.01 %, refines the scale and gives each axis' phase
-     if it is 0.6 or more.
+     1 % in steps of 0.01 %, refines the scale and gives each axis' phase if
+     it is 0.6 or more.
    - If it is less, and the fit to 1.27 mm itself is 0.8 or more, the wires
      contradict the border, and the scale is 1.
    - Otherwise the border's scale holds, without a phase.
@@ -166,28 +183,23 @@ decoded, and in the trial pins that were not ended up 0.01 mm beside their
 wires in the output, which broke 4 to 16 nets in three of four runs.
 
 Nothing is moved, and the page keeps its own size, divided by the scale.
-The title block's texts are told by a region that is a fixed fraction of the
-page, and the trial found the same fields as at full size wherever the sheet
-lay on the page.
+`_altium_titleblock_bbox`, the last 40 % by 16 % of the page, within which
+Times texts are not taken for designators, is that of the page's own paper
+(below) centred on the border instead, as if the sheet had been printed at
+full size. With the printed page's region a sheet in its bottom right corner
+lost 1 to 12 parts and 2 to 19 nets in seven of nine runs.
 
-**Snapping.** A full-size page snaps lines and rectangles to 0.05 mm. Print
-noise grows with the rescaling: with that snap 01Space loses up to eight
-header pins, how many depends on the fourth digit of the scale. A rescaled
-page instead, on each axis,
-
-- merges values at most 0.02 mm divided by the scale from the next, but no
-  more than twice that in all, so that a dense drawing cannot chain distant
-  values together;
-- puts a merged value on Altium's 0.254 mm (10 mil) drawing unit, in phase
-  with the wire grid, if it lies within 0.1 mm of a step, rounded to
-  0.001 mm;
-- else, or without a phase, snaps it to 0.05 mm as today.
-
-Two values less than 0.054 mm apart then end at most 0.18 mm apart, which is
-`GEOM_TOL`. Values further apart can end 0.254 mm apart and lose their
-connection; a window of 0.08 mm did no better on the rounded prints above,
-and one of 0.06 mm worse there and on 01Space. Curves and texts are not
-snapped, as today, and no line or rectangle of the public boards collapsed.
+**Snapping.** A full-size page merges the coordinates of lines and rectangles
+that are at most 0.02 mm apart and snaps them to 0.05 mm. Print noise grows
+with the rescaling: with that snap 01Space loses header pins, how many
+depends on the fourth digit of the scale. A rescaled page merges as today,
+but, if it has a phase, snaps each axis to Altium's 0.254 mm (10 mil) drawing
+unit in phase with the wire grid, rounded to 0.001 mm. Curves and texts are
+not snapped, as today. No more lines or rectangles of the public boards
+collapse than at full size. A window around the steps and a limit on merged
+runs gave the same nets. Merging up to 0.06 mm divided by the scale was
+better on the rounded prints (10 of 12 runs clean), but lost two nets on
+exact ones.
 
 **Widths.** Printed widths are not proportional to the scale: 01Space's
 wires are 0.265 mm wide, more than at full size. Altium draws four widths: a
@@ -196,8 +208,9 @@ wires is taken for whichever of the last three it is nearest to after
 division by the scale, and all widths are multiplied accordingly, so that a
 wire gets exactly its full-size width; on a page without wires they are
 divided by the scale. Widths below three quarters of 0.254 mm after that are
-hairlines and become 0.04 mm. Where a printer drew all widths alike, as on
-01Space, hairlines count as 0.254 mm lines, as they do today.
+hairlines and become 0.04 mm; a width of 0, as of fills, stays 0. Where a
+printer drew all widths alike, as on 01Space, hairlines count as 0.254 mm
+lines, as they do today.
 
 ### Paper
 
@@ -217,20 +230,25 @@ hairlines and become 0.04 mm. Where a printer drew all widths alike, as on
   (the one chosen with `--paper`, if any) as multiples of 1.27 mm allow that
   put the wire grid on multiples of 1.27 mm; without a phase, exactly there.
   Wires that Altium's 1.27 mm grid holds then lie on KiCad's 50 mil grid: all
-  ends on 01Space and ABrobot, all but 19 of 582 on WeAct and 60 of 1558 on
+  ends on 01Space and ABrobot, all but 19 of 582 on WeAct and 15 of 1558 on
   TE0725. Net labels, whose place along the wire comes from their text, and
   lengthened pins need not. Without the shift 01Space's border would reach
   322 x 240 mm on an A4 sheet.
 
 ### Override and reporting
 
-- `--print-scale auto|FACTOR`, default `auto`. A factor holds for every
-  Altium page, without estimate and refinement. The wire grid gives the
-  phase if it fits at 0.6 or better. A page without a border of that scale
-  takes its paper from its size divided by the factor, as a full-size page
-  does, and is centred on it. 1 turns rescaling off. `auto` does nothing to
-  a PDF read as OrCAD; a factor there, or one outside 0.1 to 1, is a
-  `ConversionError`. `pdf_dump --decode` takes the option too, and
+- `--print-scale auto|FACTOR`, default `auto`. With a factor, a page with a
+  border whose scale is within 1 % of it takes that scale, whatever its
+  range, any other page the factor, and the wire grid refines either by up to
+  1 % and gives the phase, as in step 3, but does not contradict it. A user
+  knows about two digits: given 0.735 or 0.73 for 0.733, exact and rounded
+  prints of the three boards lose up to 13 nets without refinement, with it
+  none and up to 2. A page
+  without such a border takes its paper from its size divided by the scale,
+  as a full-size page does, is centred on it, and keeps its title-block
+  region. 1 turns rescaling off. `auto` does nothing to a PDF read as OrCAD;
+  a factor there, or one outside 0.1 to 1, is a `ConversionError`.
+  `pdf_dump` takes the option too, with and without `--decode`, and
   `convert_pdf_bytes` gets the keyword `print_scale`.
 - The summary gives `print_scale` per page, and the CLI says when a page
   was rescaled.
@@ -241,16 +259,19 @@ hairlines and become 0.04 mm. Where a printer drew all widths alike, as on
 
 - Unit tests with invented pages: the border (every sheet style at several
   scales, as rectangles and as lines, full size, enlarged, near 1, portrait,
-  custom sizes and margins, two borders, none), the wires refining and
-  contradicting it, few wires, off-grid wires, and the two full-size pages
-  that misled the first version; every kind of primitive rescaled and
-  rounded; snapping, the merge bound and widths; paper and shift, with
-  `xy` and `source` inverse to each other; the override; the summary.
+  custom sizes and margins, two sheets, none, and bodies whose fill and
+  outline are nested), the wires refining and contradicting it, few wires,
+  off-grid wires, `#000081` wires, and the two full-size pages that misled
+  the first version; every kind of primitive rescaled and rounded; snapping,
+  widths and the width 0; the title-block region; paper and shift, with `xy`
+  and `source` inverse to each other; the override with factors 0.3 to 1 %
+  off; the summary.
 - End to end: a new Altium-style schematic in `tests/synthetic_schematics.py`,
   drawn with Altium's own sizes (A4 border, 1.27 mm grid, 2.54 mm port
   strokes, 2.28 mm Times New Roman, title block), at full size and at 0.8,
-  0.733, 0.6 and 0.5, the latter also rounded to 1/600 and 1/300 inch, in the
-  middle of the page and off it, with and without `--kicad-rcl`, gives the
+  0.733, 0.6, 0.5 and 0.35, at 0.5 also rounded to 1/600 and 1/300 inch, in
+  the middle and all corners of the page, with Times title values and parts
+  near the bottom right corner, with and without `--kicad-rcl`, gives the
   nets, names, values and title it is drawn with. If the rounded prints lose
   nets, the test says which, as an expected failure. The existing schematic
   stays as it is: its border is a single rectangle, so its output must not
@@ -262,10 +283,12 @@ hairlines and become 0.04 mm. Where a printer drew all widths alike, as on
 ## Order
 
 1. `Pdf2KiCad-rq5`: no Capture factors on Altium sheets, as under Paper.
-2. `Pdf2KiCad-9dt`: crystals, so that rescaling loses no pin. A bug fix of
-   its own, not part of this design's plan; until it is in, X1 and Y1 are
-   accepted differences.
-3. `Pdf2KiCad-vqz`: this design; `README.md`, `SOURCES.md` and the web page.
+2. `Pdf2KiCad-9vk`: rotated labels, so that 01Space's nets do not hang on the
+   fifth digit of its scale.
+3. `Pdf2KiCad-9dt`: crystals, so that rescaling loses no pin. Like `-9vk` a
+   bug fix of its own, not part of this design's plan; until it is in, X1 and
+   Y1 are accepted differences.
+4. `Pdf2KiCad-vqz`: this design; `README.md`, `SOURCES.md` and the web page.
 
 Then, independent of scale: `-506`, `-om9`, and the owner's decision on
 `-w3f`.

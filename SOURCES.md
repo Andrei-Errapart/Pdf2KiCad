@@ -118,7 +118,7 @@ Everything not attributed below is invented:
 - Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to
   PDF/A", "pdf_dump: recognize Altium PDFs without metadata by their
   colors" and "pdf2kicad: keep passives connected with --kicad-rcl";
-  beads Pdf2KiCad-4ba, -0yo, -vqz and -9dt; the design document
+  beads Pdf2KiCad-4ba, -0yo, -vqz, -9dt and -9vk; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts
   quoted in `README.md`.
 
