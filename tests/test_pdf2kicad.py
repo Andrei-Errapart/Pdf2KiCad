@@ -6728,6 +6728,7 @@ class AltiumBarePinLabelTests(unittest.TestCase):
     # on which that is not upside down.
     OUTWARDS = {"left": 180, "right": 0, "up": 90, "down": 270}
     READABLE = ("right", "up", "down")
+    OPPOSITE = {"left": "right", "right": "left", "up": "down", "down": "up"}
     # How far above the side of the text's box its baseline is: none, and the
     # room for descenders of Times New Roman at the size of the labels.
     RISES = (0.0, 0.5)
@@ -6797,6 +6798,18 @@ class AltiumBarePinLabelTests(unittest.TestCase):
             self.assertLessEqual(math.dist(found[name], point), tolerance,
                                  (name, found[name], point))
 
+    def assert_points(self, label, direction):
+        self.assertEqual(label["direction"], direction)
+        self.assertEqual(label["angle"], self.OUTWARDS[direction])
+
+    def directions(self, page):
+        """Which way the labels found point, by name."""
+        found = decode_altium_page(page)["global_labels"]
+        self.assertEqual(len({label["name"] for label in found}), len(found))
+        for label in found:
+            self.assert_points(label, label["direction"])
+        return {label["name"]: label["direction"] for label in found}
+
     @staticmethod
     def sheet(page, rcl=False):
         """The sheet a page is emitted as, as text and as read back."""
@@ -6848,10 +6861,11 @@ class AltiumBarePinLabelTests(unittest.TestCase):
                             for pin in component["pins"]
                         ])
                         self.assertEqual(label["kind"], "global")
-                        self.assertEqual(label["direction"], direction)
-                        self.assertEqual(label["angle"], {
-                            "right": 0, "up": 90, "left": 180, "down": 270,
-                        }[direction])
+                        # It points the way it reads, but not over its pin.
+                        self.assert_points(
+                            label, side if direction == self.OPPOSITE[side]
+                            else direction,
+                        )
                         self.assertIn(pdf2kicad._text_key(text),
                                       semantic["consumed_texts"])
 
@@ -6885,6 +6899,331 @@ class AltiumBarePinLabelTests(unittest.TestCase):
             self.label("RX", 0, (x + 1.0, y), length=3.5),
         ])
         self.assert_at(self.labels(page), {"RX": (x, y)})
+
+    def test_label_along_a_bare_pin_points_away_from_the_body(self):
+        # Printed short of the pin's end, up to it and past it, outwards from
+        # the body or towards it.
+        for side, outwards in self.OUTWARDS.items():
+            out = self.SIDES[side][0]
+            for turn, start, length in (
+                (0, -5.08, 3.5), (0, -5.08, 5.08), (0, -5.08, 8.0),
+                (0, -5.08, 12.0), (0, -2.0, 1.5), (0, -2.0, 6.0),
+                (180, -1.0, 3.5), (180, -2.0, 1.5),
+            ):
+                with self.subTest(side=side, turn=turn, start=start,
+                                  length=length):
+                    part = self.connector(side)
+                    hot = part[3][1]
+                    page = self.page(part, texts=[self.label(
+                        "RX", (outwards + turn) % 360,
+                        (hot[0] + start * out[0], hot[1] + start * out[1]),
+                        length=length,
+                    )])
+                    (label,) = decode_altium_page(page)["global_labels"]
+                    self.assert_at({label["name"]: label["point"]},
+                                   {"RX": hot})
+                    self.assert_points(label, side)
+
+    def test_label_on_a_wire_points_the_way_it_reads(self):
+        # Also over the pin that the wire ends at.
+        for side, (out, _step) in self.SIDES.items():
+            with self.subTest(side=side):
+                part = self.connector(side)
+                x, y = part[3][1]
+                page = self.page(part, texts=[self.label(
+                    "RX", self.OUTWARDS[self.OPPOSITE[side]], (x, y),
+                )], lines=[altium_line("#000080", x, y, x + 20.0 * out[0],
+                                       y + 20.0 * out[1])])
+                self.assertEqual(self.directions(page),
+                                 {"RX": self.OPPOSITE[side]})
+
+    def test_label_is_not_turned_onto_what_is_at_the_end_of_its_pin(self):
+        # A label at the end of a right pin that reads towards the body, and
+        # what else is there.
+        part = self.connector("right")
+        x, y = part[3][1]
+        port = [(x, y - 1.27), (x + 15.0, y - 1.27), (x + 17.5, y),
+                (x + 15.0, y + 1.27), (x, y + 1.27), (x, y - 1.27)]
+
+        def bar(dx, dy):
+            x1, y1 = x + 2.54 * dx, y + 2.54 * dy
+            return [altium_line("#800000", x, y, x1, y1),
+                    altium_line("#800000", x1 - 1.27 * dy, y1 - 1.27 * dx,
+                                x1 + 1.27 * dy, y1 + 1.27 * dx)]
+
+        marker = [altium_line("#ff0000", x - 1.0, y - 1.0, x + 1.0, y + 1.0,
+                              0.042),
+                  altium_line("#ff0000", x - 1.0, y + 1.0, x + 1.0, y - 1.0,
+                              0.042)]
+        for name, lines, texts, others, direction in (
+            ("power port outwards", bar(1, 0),
+             [altium_text("GND", x + 2.9, y - 1.5, x + 8.0, y + 1.5,
+                          "#800000")], {}, "left"),
+            ("power port upwards", bar(0, -1),
+             [altium_text("GND", x - 2.5, y - 5.9, x + 2.5, y - 2.9,
+                          "#800000")], {}, "right"),
+            ("power port downwards", bar(0, 1),
+             [altium_text("GND", x - 2.5, y + 2.9, x + 2.5, y + 5.9,
+                          "#800000")], {}, "right"),
+            ("no-ERC marker", marker, [], {}, "right"),
+            ("port", [altium_line("#800000", *start, *end, width=0.042,
+                                  fill="#ffff80")
+                      for start, end in zip(port, port[1:])],
+             [altium_text("SIG_OUT", x + 1.27, y - 1.14, x + 11.27, y + 1.14,
+                          "#800000")], {"SIG_OUT": "right"}, "left"),
+            ("label outwards", [], [self.label("SENSE", 0, (x, y))],
+             {"SENSE": "right"}, "left"),
+            ("label outwards along the pin", [],
+             [self.label("SENSE", 0, (x - 5.08, y), length=12.0)],
+             {"SENSE": "right"}, "left"),
+            ("label upwards", [], [self.label("SENSE", 90, (x, y))],
+             {"SENSE": "up"}, "right"),
+            # These two are on each other whichever way they point.
+            ("label over the pin", [],
+             [self.label("SENSE", 0, (x - 5.08, y), length=4.0)],
+             {"SENSE": "right"}, "right"),
+            # What is further out is crossed.
+            ("wire further out",
+             [altium_line("#000080", x + 2.5, y - 20.0, x + 2.5, y + 20.0)],
+             [], {}, "right"),
+            ("label of the next row", [],
+             [self.label("SENSE", 0, part[3][2])], {"SENSE": "right"},
+             "right"),
+        ):
+            for order in (1, -1):
+                with self.subTest(name, order=order):
+                    own = [self.label("AUX_IN", 180, (x, y))]
+                    semantic = decode_altium_page(self.page(
+                        part, lines=[dict(line) for line in lines],
+                        texts=([dict(text) for text in texts] + own)[::order],
+                    ))
+                    self.assertEqual(len(semantic["power_ports"]),
+                                     1 if "power" in name else 0)
+                    self.assertEqual(len(semantic["no_connects"]),
+                                     1 if "ERC" in name else 0)
+                    self.assertEqual(
+                        {label["name"]: label["direction"]
+                         for label in semantic["global_labels"]},
+                        {"AUX_IN": direction, **others},
+                    )
+
+    def test_label_is_not_turned_onto_a_text(self):
+        # A label that reads towards the body from the end of its pin, and a
+        # text 3 mm high: how far past that end it is, and how far to the
+        # side of the pin.  The label would be drawn 2.54 mm wide and, with
+        # this name, about 10.5 mm long, 1.1 mm of it the point at each end.
+        for side, (out, across) in self.SIDES.items():
+            pins = [{"pins": [{"hot": {"x": 100.0, "y": 80.0},
+                               "other": {"x": 100.0 - 5.0 * out[0],
+                                         "y": 80.0 - 5.0 * out[1]}}]}]
+            for past, beside, reads_along, on_it in (
+                # Just past the end, above the pin and below it.
+                ((0.2, 5.0), (-2.6, 0.4), True, True),
+                ((0.2, 5.0), (0.2, 3.2), True, True),
+                # The room above and below the letters does not count ...
+                ((0.2, 5.0), (-3.4, -0.4), True, True),
+                ((0.2, 5.0), (0.4, 3.4), True, True),
+                ((0.2, 5.0), (-3.6, -0.6), True, False),
+                ((0.2, 5.0), (0.6, 3.6), True, False),
+                # ... nor do the points of the label.
+                ((9.2, 14.0), (-1.5, 1.5), True, True),
+                ((9.6, 14.0), (-1.5, 1.5), True, False),
+                ((-0.5, 1.3), (-1.5, 1.5), True, True),
+                ((-0.5, 0.9), (-1.5, 1.5), True, False),
+                ((-5.0, -0.2), (-2.6, 0.4), True, False),
+                # It reads square to the pin.
+                ((8.5, 11.5), (-1.5, 3.0), False, True),
+                ((8.8, 11.8), (-1.5, 3.0), False, False),
+                ((4.0, 7.0), (1.1, 5.0), False, True),
+                ((4.0, 7.0), (1.4, 5.0), False, False),
+            ):
+                for angle in (0, 180):
+                    with self.subTest(side=side, past=past, beside=beside,
+                                      angle=angle):
+                        (x, x1), (y, y1) = (
+                            sorted(start + out[axis] * along
+                                   + across[axis] * aside
+                                   for along, aside in zip(past, beside))
+                            for axis, start in ((0, 100.0), (1, 80.0))
+                        )
+                        lies = reads_along == (out[1] == 0)
+                        note = altium_text(
+                            "NOTE", x, y, x1, y1, "#000000",
+                            angle=angle + (0 if lies else 90),
+                        )
+                        (label,) = pdf2kicad.decode_net_labels_altium(
+                            altium_page(texts=[note, self.label(
+                                "AUX_IN", self.OUTWARDS[self.OPPOSITE[side]],
+                                (100.0, 80.0),
+                            )]), [], set(), pins,
+                        )
+                        self.assertEqual(label["point"], (100.0, 80.0))
+                        self.assert_points(
+                            label, self.OPPOSITE[side] if on_it else side,
+                        )
+
+    def test_room_for_a_label_depends_on_its_name(self):
+        pins = [{"pins": [{"hot": {"x": 100.0, "y": 80.0},
+                           "other": {"x": 95.0, "y": 80.0}}]}]
+        note = altium_text("NOTE", 106.0, 78.5, 111.0, 81.5, "#000000")
+        for name, direction in (("V", "right"), ("RX", "right"),
+                                ("BUSY", "left"), ("AUX_IN", "left")):
+            with self.subTest(name):
+                (label,) = pdf2kicad.decode_net_labels_altium(
+                    altium_page(texts=[
+                        note, self.label(name, 180, (100.0, 80.0)),
+                    ]), [], set(), pins,
+                )
+                self.assert_points(label, direction)
+
+    def test_only_labels_with_a_text_past_their_pins_are_not_turned(self):
+        # Two notes stand on two of four rows, as net labels do, and reach to
+        # the rows before these.
+        for side, (out, step) in self.SIDES.items():
+            for first, as_printed in ((0, {0, 1}), (2, {1, 2, 3})):
+                with self.subTest(side=side, first=first):
+                    part = self.connector(side, pins=4)
+                    inwards = self.OUTWARDS[self.OPPOSITE[side]]
+                    names = ("RX", "TX", "ALERT", "RESET")
+                    texts = [self.label(name, inwards, hot)
+                             for name, hot in zip(names, part[3])]
+                    for row in (first, first + 1):
+                        corners = [
+                            tuple(part[3][row][axis] + out[axis] * along
+                                  + step[axis] * beside for axis in (0, 1))
+                            for along, beside in ((0.2, -3.0), (4.5, 0.0))
+                        ]
+                        (x, x1), (y, y1) = (
+                            sorted(values) for values in zip(*corners)
+                        )
+                        texts.append(altium_text(
+                            f"NOTE{'AB'[row - first]}", x, y, x1, y1,
+                            "#000000", angle=inwards % 180,
+                        ))
+                    self.assertEqual(
+                        self.directions(self.page(part, texts=texts)),
+                        {name: self.OPPOSITE[side] if row in as_printed
+                         else side for row, name in enumerate(names)},
+                    )
+
+    def test_texts_of_parts_and_labels_past_the_pin_of_a_label(self):
+        # What a label at the end of a right pin would be drawn on.
+        part = self.connector("right")
+        x, y = part[3][1]
+        facing = self.connector("left", at=(x + 2.54, y), pins=1,
+                                reference="J8")
+        box = self.connector("left", at=(x + 2.0, y + 10.0), pins=2,
+                             reference="U5")
+        row = y - 2.54
+
+        def wired(y):
+            return [altium_line("#000080", x + 2.0, y, x + 20.0, y)]
+
+        for name, parts, texts, lines, others, direction in (
+            ("pin number", (facing,), [altium_text(
+                "14", x + 4.0, y - 1.7, x + 5.4, y - 0.2, "#000000",
+                size=1.1,
+            )], [], {}, "left"),
+            ("designator", (box,), [altium_text(
+                "U6", x + 2.0, y - 2.0, x + 5.0, y + 1.0, "#000080",
+            )], [], {}, "left"),
+            ("no text", (facing,), [], [], {}, "right"),
+            # Other labels are drawn elsewhere than their texts.
+            ("label turned away", (facing,),
+             [self.label("SENSE", 0, facing[3][0])], [],
+             {"SENSE": "left"}, "right"),
+            ("label on the wire of the row above", (),
+             [self.label("SENSE", 0, (x + 3.0, row))], wired(row),
+             {"SENSE": "right"}, "right"),
+            ("label on the wire of the row below", (),
+             [self.label("SENSE", 0, (x + 3.0, y + 2.54))], wired(y + 2.54),
+             {"SENSE": "right"}, "right"),
+            ("label on a wire ahead", (),
+             [self.label("SENSE", 0, (x + 3.0, y))], wired(y),
+             {"SENSE": "right"}, "left"),
+            ("label across a wire ahead", (),
+             [self.label("SENSE", 270, (x + 3.0, y - 4.0))],
+             [altium_line("#000080", x + 3.0, y - 10.0, x + 3.0, y + 10.0)],
+             {"SENSE": "down"}, "left"),
+        ):
+            with self.subTest(name):
+                page = self.page(part, *parts, lines=lines, texts=[
+                    *texts, self.label("AUX_IN", 180, (x, y)),
+                ])
+                self.assertEqual(self.directions(page),
+                                 {"AUX_IN": direction, **others})
+
+    def test_label_where_pins_of_several_parts_end(self):
+        # Where two are end to end, a label along them covers one of them
+        # either way.
+        right = self.connector("right", pins=1)
+        at = right[3][0]
+        left = self.connector("left", pins=1, reference="J8")
+        up = self.connector("up", pins=1, reference="J9")
+        down = self.connector("down", pins=1, reference="J10")
+        for name, parts, angle, direction in (
+            ("end to end", (right, left), 0, "right"),
+            ("end to end", (right, left), 180, "left"),
+            ("end to end", (up, down), 90, "up"),
+            ("end to end", (up, down), 270, "down"),
+            ("across both", (right, left), 90, "up"),
+            ("across both", (right, left), 270, "down"),
+            ("corner", (right, up), 180, "right"),
+            ("corner", (right, up), 270, "up"),
+            ("corner", (right, up), 0, "right"),
+            ("corner", (right, up), 90, "up"),
+            ("T", (right, up, left), 270, "up"),
+            ("T", (right, up, left), 180, "left"),
+        ):
+            for order in (1, -1):
+                with self.subTest(name, angle=angle, order=order):
+                    page = self.page(*parts[::order], texts=[
+                        self.label("LINK", angle, at),
+                    ])
+                    self.assertEqual(self.directions(page),
+                                     {"LINK": direction})
+
+    def test_how_near_the_end_of_a_pin_that_meets_the_pin_of_a_label_is(self):
+        # A label at the end of a pin that reads along it, and how far from
+        # there another pin points the other way.
+        pin = {"hot": {"x": 100.0, "y": 80.0}, "other": {"x": 95.0, "y": 80.0}}
+        for gap, direction in ((0.0, "left"), (0.25, "left"),
+                               (0.35, "right")):
+            with self.subTest(gap=gap):
+                facing = {"hot": {"x": 100.0 + gap, "y": 80.0},
+                          "other": {"x": 105.0, "y": 80.0}}
+                (label,) = pdf2kicad.decode_net_labels_altium(
+                    altium_page(texts=[
+                        self.label("TX", 180, (99.9, 80.0)),
+                    ]), [], set(), [{"pins": [pin, facing]}],
+                )
+                self.assertEqual(label["point"], (100.0, 80.0))
+                self.assert_points(label, direction)
+
+    def test_label_on_a_slanted_pin_or_one_without_a_length(self):
+        # A slanted pin is emitted in the direction it is nearest to, and a
+        # label along that points away from it.  A pin without a length has
+        # no direction.
+        for other, outwards in (
+            ((95.0, 80.0), "right"), ((95.0, 77.0), "right"),
+            ((95.0, 75.0), "right"), ((97.0, 75.0), "down"),
+            ((100.0, 75.0), "down"), ((100.0, 80.0), None),
+        ):
+            for reads, angle in self.OUTWARDS.items():
+                with self.subTest(other=other, angle=angle):
+                    (label,) = pdf2kicad.decode_net_labels_altium(
+                        altium_page(texts=[
+                            self.label("TX", angle, (100.0, 80.0)),
+                        ]), [], set(), [{"pins": [
+                            {"hot": {"x": 100.0, "y": 80.0},
+                             "other": {"x": other[0], "y": other[1]}},
+                        ]}],
+                    )
+                    self.assertEqual(label["point"], (100.0, 80.0))
+                    self.assert_points(
+                        label, outwards if outwards == self.OPPOSITE[reads]
+                        else reads,
+                    )
 
     def test_labels_of_neighbouring_rows_take_their_own_pins(self):
         names = ("RX", "TX", "ALERT")
@@ -7087,6 +7426,39 @@ class AltiumBarePinLabelTests(unittest.TestCase):
                 self.assertEqual(self.named_nets(page), {
                     frozenset({"FAULT"}): {("J7", 1)},
                 })
+
+    def test_label_points_away_from_a_pin_drawn_out_to_fit_its_number(self):
+        # Printed from the end of the pin over it, and from the body.
+        for side, outwards in self.OUTWARDS.items():
+            out, step = self.SIDES[side]
+            for angle, start, length in (((outwards + 180) % 360, 0.0, 5.0),
+                                         (outwards, -2.54, 2.4)):
+                with self.subTest(side=side, start=start):
+                    part = self.connector(side, pins=2, length=2.54)
+                    for (x, y), number in zip(part[3], ("101", "102")):
+                        x = x - out[0] * 1.9 - step[0] * 0.9
+                        y = y - out[1] * 1.9 - step[1] * 0.9
+                        part[2].append(altium_text(
+                            number, x - 0.6, y - 0.6, x + 0.6, y + 0.6,
+                            "#000000", size=1.1,
+                        ))
+                    x, y = part[3][1]
+                    page = self.page(part, texts=[self.label(
+                        "FAULT", angle,
+                        (x + start * out[0], y + start * out[1]),
+                        length=length,
+                    )])
+                    text, sheet = self.sheet(page)
+                    (symbol,) = sheet.symbols
+                    (label,) = sheet.labels
+                    self.assertEqual(label[2], symbol["pins"]["102"])
+                    self.assertEqual(
+                        re.findall(r'\(global_label "FAULT"\n.*\n'
+                                   r"\t\t\(at \S+ \S+ (\d+)\)\n"
+                                   r".*\(justify (\w+)\)", text),
+                        [(str(outwards), "right" if outwards in (180, 270)
+                          else "left")],
+                    )
 
     def test_label_where_two_pins_meet_end_to_end(self):
         for length in (5.08, 2.54):

@@ -137,8 +137,9 @@ Everything not attributed below is invented:
   take Altium net labels drawn on bare pins" (J2 to J5), "pdf2kicad:
   take Altium junction dots in the accent color" (D1.1), "pdf2kicad:
   draw downward global labels downwards" (J4, J5), "pdf2kicad: draw
-  power port names as they are printed" and "pdf2kicad: place vertical
-  residual texts in their boxes";
+  power port names as they are printed", "pdf2kicad: place vertical
+  residual texts in their boxes" and "pdf2kicad: turn Altium labels away
+  from bare pins" (J2 to J5);
   beads Pdf2KiCad-4ba, -0yo, -vqz, -9dt, -9vk, -7o0, -bt4, -h8s, -0ly,
   -d2u, -9ji, -g8o, -a03 and -ary; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts

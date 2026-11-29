@@ -3829,6 +3829,9 @@ ALTIUM_LABEL_DESCENT = 0.25
 # How far off its pin a label can be printed.  Rounding takes it less than
 # 0.15 mm off; where pins are 1.27 mm apart, the next one is over 0.6 mm away.
 ALTIUM_LABEL_TOUCH = 0.3
+OPPOSITE_DIRECTIONS = {
+    "left": "right", "right": "left", "up": "down", "down": "up",
+}
 
 
 def _bare_pin_of_label(
@@ -3894,6 +3897,33 @@ def _bare_pin_of_label(
     return None
 
 
+def _global_label_box(label: dict, direction: str, width: float) -> dict:
+    """About where KiCad draws a global label, but for its pointed ends.
+
+    Its letters are 1.27 mm high, the outline is 2.54 mm wide and the ends of
+    it are 1.1 mm long.
+    """
+    x, y = label["point"]
+    near, far, half = 1.1, 2.2 + 1.2 * len(label["name"]), width / 2
+    x0, y0, x1, y1 = {
+        "left": (x - far, y - half, x - near, y + half),
+        "right": (x + near, y - half, x + far, y + half),
+        "up": (x - half, y - far, x + half, y - near),
+        "down": (x - half, y + near, x + half, y + far),
+    }[direction]
+    return {"x0": x0, "y0": y0, "x1": x1, "y1": y1}
+
+
+def _letters_box(text: dict) -> dict:
+    """The box of a text without the room above and below its letters."""
+    box = _text_bbox(text)
+    across = "y" if int(round(text.get("angle", 0))) % 180 == 0 else "x"
+    room = (box[across + "1"] - box[across + "0"]) / 4
+    box[across + "0"] += room
+    box[across + "1"] -= room
+    return box
+
+
 def decode_net_labels_altium(
     page: dict,
     wires: list[dict],
@@ -3907,14 +3937,19 @@ def decode_net_labels_altium(
     """
     labels = []
     seen = set()
+    other_texts = set(consumed_texts)
     accent = pdf_dump.ALTIUM_ACCENT_COLOR
     bare_pins = []
+    # Their ends and the ways they point; no label on a wire is near these.
+    pin_ends = []
     for component in components:
         for pin in component.get("pins", []):
             hot = (pin["hot"]["x"], pin["hot"]["y"])
             other = (pin["other"]["x"], pin["other"]["y"])
             if _point_on_any_wire(hot, wires, 0.3):
                 continue
+            if hot != other:
+                pin_ends.append((hot, pdf_dump._pin_orientation(pin)))
             if any(_distance(hot, point) <= 0.3 for point in occupied):
                 # Only a label at its end is the pin's.
                 other = hot
@@ -3993,6 +4028,34 @@ def decode_net_labels_altium(
         })
         consumed_texts.add(key)
         seen.add(label_key)
+
+    # Altium prints the name beside the pin, KiCad draws the label on it: one
+    # that reads towards the body covers the pin, its number and the body's
+    # edge.  It is turned away from them, unless that puts it on a pin that
+    # meets this one end to end, or on a text or another label there.
+    covering = []
+    for label in labels:
+        pins = {
+            direction for end, direction in pin_ends
+            if _distance(end, label["point"]) <= ALTIUM_LABEL_TOUCH
+        }
+        away = OPPOSITE_DIRECTIONS[label["direction"]]
+        if away in pins and label["direction"] not in pins:
+            covering.append(label)
+    label_texts = consumed_texts - other_texts
+    drawn = [
+        _letters_box(text) for text in page["texts"]
+        if _text_key(text) not in label_texts
+    ] + [
+        _global_label_box(label, label["direction"], 1.27)
+        for label in labels if label not in covering
+    ]
+    for label in covering:
+        away = OPPOSITE_DIRECTIONS[label["direction"]]
+        box = _global_label_box(label, away, 2.54)
+        if not any(_bboxes_touch(box, other, 0.0) for other in drawn):
+            label["direction"] = away
+            label["angle"] = (label["angle"] + 180) % 360
     labels.sort(key=lambda label: (label["point"][1], label["point"][0]))
     return labels
 
