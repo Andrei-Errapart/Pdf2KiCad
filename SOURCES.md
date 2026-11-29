@@ -21,6 +21,14 @@ Everything not attributed below is invented:
   test fixtures that `tests/web/make_fixtures.py` writes to
   `tests/web/fixtures/`.
 
+## Other public documents
+
+- `format.md` of the python-altium project, on Altium's schematic file
+  format: <https://github.com/vadmium/python-altium/blob/master/format.md>,
+  read on 2026-11-29. The sizes of Altium's sheet styles and their margin
+  are used in the design document
+  `doc/specs/2026-11-29-altium-print-scale-design.md`.
+
 ## Public schematics
 
 ### TE0725LP FPGA module, Trenz Electronic
