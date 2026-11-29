@@ -568,17 +568,10 @@ class AltiumPrintTests(_SyntheticSchematicChecks, unittest.TestCase):
     MOVED = (263, 295)
     # How far snapping to 0.05 mm and rounding can put two places apart.
     TOLERANCE = 6
-    # What prints a driver rounded differ in, by their scale and its dpi: the
-    # nets lost, those new, the counts of each sheet and how many strokes
-    # more are left drawn on it.  Hairlines, of which no-ERC markers and the
-    # outline of the port are drawn, are a step wide and the wires two or
-    # more.
-    ROUNDED = {
-        (0.5, 300): ([], [], {}, (0, 0)),
-        (0.5, 600): ([], [], {}, (0, 0)),
-        (0.733, 300): ([], [], {}, (0, 0)),
-        (0.733, 600): ([], [], {}, (0, 0)),
-    }
+    # The scale of the prints a driver rounded, and its dpi.  Hairlines, of
+    # which no-ERC markers and the outline of the port are drawn, are a step
+    # wide and the wires two or more.
+    ROUNDED = ((0.5, 300), (0.5, 600), (0.733, 300), (0.733, 600))
 
     @classmethod
     def setUpClass(cls):
@@ -616,13 +609,13 @@ class AltiumPrintTests(_SyntheticSchematicChecks, unittest.TestCase):
             [],
         )
 
-    def assert_strokes_left(self, sheet, full_sheet, more=0):
-        """The sheet has so many strokes more that are only drawn."""
+    def assert_strokes_left(self, sheet, full_sheet):
+        """As many strokes are only drawn on one sheet as on the other."""
         strokes, full_strokes = (
             len(children(parse_sexpr(text), "polyline"))
             for text in (sheet.text, full_sheet.text)
         )
-        self.assertEqual(strokes, full_strokes + more)
+        self.assertEqual(strokes, full_strokes)
 
     def assert_scale(self, page, scale):
         if scale == 1:
@@ -706,6 +699,10 @@ class AltiumPrintTests(_SyntheticSchematicChecks, unittest.TestCase):
             for align in itertools.product((0.0, 1.0), repeat=2):
                 self.check_print((0.5, 0.5), page=page, align=align)
 
+    def test_prints_rounded_by_a_driver_convert_as_at_full_size(self):
+        for scale, dpi in self.ROUNDED:
+            self.check_print((scale, scale), dpi=dpi)
+
     def test_sheets_of_different_scales_convert_as_at_full_size(self):
         for scales in ((1.0, 0.5), (0.6, 0.733)):
             self.check_print(scales)
@@ -755,66 +752,6 @@ class AltiumPrintTests(_SyntheticSchematicChecks, unittest.TestCase):
                 )
                 for page in summary["pages"]:
                     self.assert_scale(page, 1.0)
-
-    def differing_nets(self, sheets):
-        """The nets, with their names, that are lost and those that are new."""
-        unnumbered = self.schematic.unnumbered
-
-        def counted(nets):
-            return Counter(
-                (tuple(sorted(net)), tuple(sorted(names)))
-                for pins, names in nets.items()
-                for net in synthetic.canonical_nets([pins], unnumbered)
-            )
-
-        drawn = counted({
-            net: [self.schematic.net_names[net]]
-            if net in self.schematic.net_names else []
-            for net in self.schematic.nets
-        })
-        recovered = counted(netlist(sheets))
-        return (
-            sorted((drawn - recovered).elements()),
-            sorted((recovered - drawn).elements()),
-        )
-
-    def test_prints_rounded_by_a_driver_differ_in_nothing_else(self):
-        for (scale, dpi), (lost, new, counts, strokes) in (
-            self.ROUNDED.items()
-        ):
-            schematic = synthetic.altium_print_schematic(
-                (scale, scale), dpi=dpi
-            )
-            for rcl in (False, True):
-                with self.subTest(scale=scale, dpi=dpi, rcl=rcl):
-                    _files, summary, sheets = convert(
-                        schematic, use_kicad_rcl=rcl
-                    )
-                    self.assertEqual(
-                        self.differing_nets(sheets), (lost, new)
-                    )
-                    full_summary, full_sheets = self.full_size[rcl]
-                    for page, full_page, sheet, full_sheet, more in zip(
-                        summary["pages"], full_summary["pages"],
-                        sheets, full_sheets, strokes, strict=True,
-                    ):
-                        self.assert_scale(page, scale)
-                        page["print_scale"] = 1.0
-                        self.assertEqual(page, {**full_page, **counts})
-                        self.assert_wires_on_the_grid(sheet)
-                        self.assert_strokes_left(sheet, full_sheet, more)
-
-    def test_no_connects_of_coarsely_rounded_prints_are_in_place(self):
-        _full_summary, full_sheets = self.full_size[False]
-        for scale in (0.733, 0.5):
-            _files, _summary, sheets = convert(
-                synthetic.altium_print_schematic((scale, scale), dpi=300)
-            )
-            for sheet, full_sheet in zip(sheets, full_sheets, strict=True):
-                with self.subTest(scale=scale, sheet=sheet.file_name):
-                    self.assertEqual(len(sheet.no_connects), 1)
-                    self.assert_near(sheet.no_connects,
-                                     full_sheet.no_connects, self.MOVED)
 
     @staticmethod
     def drawings(**printed):

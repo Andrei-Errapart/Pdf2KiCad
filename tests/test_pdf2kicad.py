@@ -9144,6 +9144,21 @@ class AltiumRescaleTests(unittest.TestCase):
                 })
                 pdf_dump.normalize_altium_page(page)
 
+    def test_the_phase_is_rounded(self):
+        for phase, expected in (
+            ((0.33 + 1e-9, -0.2 - 1e-9), (0.33, -0.2)),
+            ((0.1234564, -0.1234566), (0.123456, -0.123457)),
+            # Zero, not minus zero.
+            ((1e-15, -1e-15), (0.0, 0.0)),
+        ):
+            page = altium_page()
+            pdf_dump.rescale_altium_page(
+                page, pdf_dump.PrintScale(0.733, None, phase)
+            )
+            with self.subTest(phase=phase):
+                self.assertEqual(json.dumps(page["grid_phase"]),
+                                 json.dumps(expected))
+
     def test_full_size_page_stays_as_it_is(self):
         for printed in (
             pdf_dump.PrintScale(),
@@ -9861,6 +9876,15 @@ class AltiumSheetPlacementTests(unittest.TestCase):
         self.assertEqual(transform.delta(7.62), 7.62)
         self.assertEqual(self.origin(self.rescaled(self.BORDER, (0.0, 0.0))),
                          (7.62, 1.27))
+        # The last digits of a phase that was told from the wires do not
+        # move the sheet.
+        for off in (1e-9, 0.0, -1e-9):
+            page = altium_page()
+            pdf_dump.rescale_altium_page(page, pdf_dump.PrintScale(
+                0.5, (5.0, 5.0, 151.05, 101.52), (0.33 + off, -0.2 + off)
+            ))
+            self.assertEqual(page["sheet_border"], self.BORDER)
+            self.assertEqual(self.transform(page), transform)
         # Without a phase, exactly.
         page = self.rescaled(self.BORDER)
         self.assertEqual(self.origin(page), (7.55, 1.52))
@@ -10357,8 +10381,65 @@ class PrintScaleOptionTests(unittest.TestCase):
                             pdf_dump.estimate_print_scale(page, factor),
                             pdf_dump.PrintScale(),
                         )
-        # Only exactly one does.
+        # One a little smaller does not.
         self.assert_scale(self.page(), 0.999, 0.999, delta=0)
+
+    def test_a_factor_that_ends_at_full_size_leaves_the_page_as_printed(self):
+        for factor, scale in (
+            (0.995, 1.0), (0.995, 0.9996), (0.9995, 0.9996),
+            # Enlarged, but within 1 % of the factor.
+            (0.995, 1.004), (0.999, 1.008),
+        ):
+            border, wires = altium_border(scale), self.wires(scale)
+            for page in (
+                self.page(wires=wires), self.page(border),
+                self.page(border, wires=wires),
+                # These wires are off the grid.
+                self.page(border, wires=self.wires(scale, moved=20)),
+            ):
+                with self.subTest(factor=factor, scale=scale):
+                    self.assertEqual(
+                        pdf_dump.estimate_print_scale(page, factor),
+                        pdf_dump.PrintScale(),
+                    )
+        # Nothing refines these.
+        for factor in (0.9995, 0.9999):
+            self.assertEqual(
+                pdf_dump.estimate_print_scale(self.page(), factor),
+                pdf_dump.PrintScale(),
+            )
+
+    def test_a_factor_that_ends_below_full_size_rescales_the_page(self):
+        self.assert_scale(self.page(), 0.9994, 0.9994, delta=0)
+        for factor, scale in ((0.9994, 0.9994), (0.995, 0.9994),
+                              (0.9999, 0.9994), (0.9999, 0.995),
+                              (0.96, 0.96)):
+            border, wires = altium_border(scale), self.wires(scale)
+            with self.subTest(factor=factor, scale=scale):
+                self.assert_scale(self.page(border), factor, scale,
+                                  delta=0.00005, border=border)
+                self.assert_scale(
+                    self.page(border, wires=self.wires(scale, moved=20)),
+                    factor, scale, delta=0.00005, border=border,
+                )
+                self.assert_scale(self.page(wires=wires), factor, scale,
+                                  delta=0.00005, phase=True)
+                self.assert_scale(self.page(border, wires=wires), factor,
+                                  scale, delta=0.00005, border=border,
+                                  phase=True)
+
+    def test_a_factor_near_one_changes_nothing_at_full_size(self):
+        # By its border, the first is printed a hair below full size.
+        for printed in ({"align": (0.3, 0.0)}, {"border": False}):
+            pdf = synthetic.altium_print_schematic(**printed).pdf
+            for factor in (0.995, 0.9995):
+                with self.subTest(factor=factor, **printed):
+                    self.assertEqual(
+                        pdf2kicad.convert_pdf_bytes(
+                            pdf, "board.pdf", print_scale=factor
+                        ),
+                        pdf2kicad.convert_pdf_bytes(pdf, "board.pdf"),
+                    )
 
     def test_the_border_gives_the_scale_and_the_wires_the_phase(self):
         border = altium_border(0.733)

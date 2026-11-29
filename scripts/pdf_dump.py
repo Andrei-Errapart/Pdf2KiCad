@@ -2002,12 +2002,6 @@ def _rect_matches_box(rectangle: dict, box: dict, tolerance: float) -> bool:
 
 
 ALTIUM_SNAP_MM = 0.05
-
-
-def _snap(value: float) -> float:
-    return round(round(value / ALTIUM_SNAP_MM) * ALTIUM_SNAP_MM, 3)
-
-
 # Coordinates this close are one point in the source: a pin end and its wire
 # can straddle a grid midpoint (10.023 vs 10.028) and round apart.
 ALTIUM_MERGE_MM = 0.02
@@ -2183,10 +2177,11 @@ def _joining_pin_stubs(
     """The strokes too short for a pin that join a net to a symbol.
 
     On a sheet printed scaled down pins can be as short as drawn marks, and
-    the scale is not known.  What a short stroke joins tells the two
-    apart: one end of a pin lies on a wire or on an end of a power port's
-    strokes, the other on a symbol.  A cross, a dash, an arrow head, a
-    polarity mark and a lead drawn inside a symbol lack one or the other.
+    on one left as printed the scale is not known.  What a short stroke joins
+    tells the two apart: one end of a pin lies on a wire or on an end of a
+    power port's strokes, the other on a symbol.  A cross, a dash, an arrow
+    head, a polarity mark and a lead drawn inside a symbol lack one or the
+    other.
 
     A not-fitted symbol and its pins are the same gray, so a gray stroke is
     only looked at for its net here; _gray_pin_stubs() tells whether it
@@ -2297,6 +2292,8 @@ ALTIUM_MIN_BORDER_MM = (68.0, 53.0)
 # border may be.
 ALTIUM_GIVEN_SCALES = (0.1, 1.0)
 ALTIUM_GIVEN_TOL = 0.01
+# A sheet whose scale comes out as this or more was printed at full size.
+ALTIUM_FULL_SCALE = 0.9995
 PRINT_SCALE_RULE = "The print scale must be auto or a factor from 0.1 to 1."
 ALTIUM_BORDER_TOL = 0.1
 # Wire ends at fewer places than this on either axis do not show a grid.
@@ -2484,7 +2481,7 @@ def estimate_print_scale(
     yet snapped.  Where the scale is not certain it is 1: a wrong one damages
     the whole sheet.  ``requested`` is the scale the user gave, if any.  It
     may be rounded, so a border near it and the wires still refine it, but
-    nothing contradicts it.
+    nothing contradicts it.  If that ends at full size or beyond, it is 1.
     """
     if requested == 1:
         return PrintScale()
@@ -2511,9 +2508,15 @@ def estimate_print_scale(
         default=(requested, None),
     )
 
+    def printed(final, phase=None):
+        # Only the scale the user gave can end at full size.
+        if final >= ALTIUM_FULL_SCALE:
+            return PrintScale()
+        return PrintScale(final, outer, phase)
+
     ends = _wire_ends(page_data, scale)
     if min(map(len, ends)) < ALTIUM_MIN_GRID_ENDS:
-        return PrintScale(scale, outer)
+        return printed(scale)
 
     def fit(pitch):
         return min(abs(_grid_mean(values, pitch)) for values in ends)
@@ -2530,11 +2533,11 @@ def estimate_print_scale(
             * ALTIUM_GRID_MM
             for values in ends
         )
-        return PrintScale(refined, outer, (x_phase, y_phase))
+        return printed(refined, (x_phase, y_phase))
     if requested is None and fit(ALTIUM_GRID_MM) >= 0.8:
         # The wires lie on the full-size grid and contradict the border.
         return PrintScale()
-    return PrintScale(scale, outer)
+    return printed(scale)
 
 
 def parse_print_scale(text: str) -> float | None:
@@ -2653,7 +2656,11 @@ def rescale_altium_page(page_data: dict, printed: PrintScale) -> None:
             for key, value in zip(("x0", "y0", "x1", "y1"), printed.border)
         }
     if printed.phase:
-        page_data["grid_phase"] = printed.phase
+        # Its last digits are those of the C library.  Adding 0 makes a zero
+        # of a minus zero.
+        page_data["grid_phase"] = tuple(
+            round(value, 6) + 0.0 for value in printed.phase
+        )
 
 
 def normalize_altium_page(page_data: dict) -> None:
