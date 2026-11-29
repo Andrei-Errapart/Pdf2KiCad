@@ -3805,15 +3805,104 @@ ALTIUM_LABEL_BASELINES = {
     180: (1, "y0"),
     270: (0, "x0"),
 }
+# The side of its box such a text starts at.
+ALTIUM_LABEL_STARTS = {0: "x0", 90: "y1", 180: "x1", 270: "y0"}
+# The box of a text stands on its baseline or, as some PDFs are made, leaves
+# room for descenders below it: at most this part of the size.
+ALTIUM_LABEL_DESCENT = 0.25
+# How far off its pin a label can be printed.  Rounding takes it less than
+# 0.15 mm off; where pins are 1.27 mm apart, the next one is over 0.6 mm away.
+ALTIUM_LABEL_TOUCH = 0.3
+
+
+def _bare_pin_of_label(
+    text: dict, pins: list[tuple], wires: list[dict]
+) -> tuple[float, float] | None:
+    """The end of the pin that an Altium net label is drawn on, if any.
+
+    ``pins`` are the ends and the inner ends of the pins without a wire.
+    Altium joins a label to a pin whose end is at the start of the label's
+    baseline, whichever way it reads from there.  One that starts elsewhere
+    on a pin and lies along it, not into the body, Altium leaves unconnected,
+    but as drawn it can only be meant for the pin.  A label that touches a
+    wire just as closely is the wire's.
+    """
+    angle = int(round(text.get("angle", 0))) % 360
+    if angle not in ALTIUM_LABEL_BASELINES:
+        return None
+    axis, side = ALTIUM_LABEL_BASELINES[angle]
+    start = ALTIUM_LABEL_STARTS[angle]
+    bbox = _text_bbox(text)
+    descent = ALTIUM_LABEL_DESCENT * float(text.get("size") or 0)
+    reads, rises = (1 if edge[1] == "0" else -1 for edge in (start, side))
+    along = start[0]
+    length = bbox[along + "1"] - bbox[along + "0"]
+
+    def placed(point):
+        """How far along the baseline a point is, and how far off it."""
+        above = (point[axis] - bbox[side]) * rises
+        return (
+            (point[1 - axis] - bbox[start]) * reads,
+            max(-above, above - descent, 0.0),
+        )
+
+    def touches_wire(distances):
+        points = []
+        for distance in distances:
+            for above in (0.0, descent):
+                point = [0.0, 0.0]
+                point[1 - axis] = bbox[start] + distance * reads
+                point[axis] = bbox[side] + above * rises
+                points.append(point)
+        return _nearest_wire_point(points, wires, ALTIUM_LABEL_TOUCH)
+
+    at_end, along_pin = [], []
+    for hot, other in pins:
+        hot_at, off = placed(hot)
+        other_at, _other_off = placed(other)
+        if off > ALTIUM_LABEL_TOUCH:
+            continue
+        if abs(hot_at) <= ALTIUM_LABEL_TOUCH:
+            at_end.append((off + abs(hot_at), hot))
+        elif (
+            # Outwards from the body or the middle of the pin ...
+            other_at <= ALTIUM_LABEL_TOUCH < hot_at
+            # ... or towards the body and not into it.
+            or (hot_at < 0 and length <= other_at + ALTIUM_LABEL_TOUCH)
+        ):
+            along_pin.append((off, hot))
+    if at_end and not touches_wire((0.0,)):
+        return min(at_end)[1]
+    if along_pin and not touches_wire((0.0, length / 2, length)):
+        return min(along_pin)[1]
+    return None
 
 
 def decode_net_labels_altium(
-    page: dict, wires: list[dict], consumed_texts: set[tuple]
+    page: dict,
+    wires: list[dict],
+    consumed_texts: set[tuple],
+    components: list[dict] | tuple = (),
+    occupied: list[tuple] | tuple = (),
 ) -> list[dict]:
-    """Altium net labels: maroon texts anchored on a wire, globally scoped."""
+    """Altium net labels: maroon texts on a wire or pin, globally scoped.
+
+    ``occupied`` are the points of power ports, ports and no-ERC markers.
+    """
     labels = []
     seen = set()
     accent = pdf_dump.ALTIUM_ACCENT_COLOR
+    bare_pins = []
+    for component in components:
+        for pin in component.get("pins", []):
+            hot = (pin["hot"]["x"], pin["hot"]["y"])
+            other = (pin["other"]["x"], pin["other"]["y"])
+            if _point_on_any_wire(hot, wires, 0.3):
+                continue
+            if any(_distance(hot, point) <= 0.3 for point in occupied):
+                # Only a label at its end is the pin's.
+                other = hot
+            bare_pins.append((hot, other))
     for text in page["texts"]:
         key = _text_key(text)
         value = text.get("text", "").strip()
@@ -3857,9 +3946,11 @@ def decode_net_labels_altium(
             )
         if not hit:
             hit = _nearest_wire_point(probe_points, wires, max_distance)
-        if not hit:
-            continue
-        point = hit[1]
+        point = _bare_pin_of_label(text, bare_pins, wires)
+        if point is None:
+            if not hit:
+                continue
+            point = hit[1]
         label_key = (value, round(point[0], 2), round(point[1], 2))
         if label_key in seen:
             consumed_texts.add(key)
@@ -4193,7 +4284,11 @@ def decode_page(page: dict) -> dict:
         # Flat net-identifier scope: every Altium net label merges by name
         # across all pages, which is exactly a KiCad global label.
         global_labels = ports + decode_net_labels_altium(
-            page, wires, consumed_texts
+            page,
+            wires,
+            consumed_texts,
+            components,
+            no_connects + [port["point"] for port in power_ports + ports],
         )
         local_labels = []
     else:
