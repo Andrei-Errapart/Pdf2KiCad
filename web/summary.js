@@ -43,7 +43,28 @@ export function summaryTotals(summary) {
         summary.pages.reduce((total, page) => total + column.count(page), 0));
 }
 
-/** One or two sentences: the source tool, the sheet size, how much was recovered. */
+/**
+ * Which pages were printed scaled down and enlarged again, as one sentence,
+ * or "" when none was.  A page counts when it gives a `print_scale` other
+ * than 1; percentages are rounded to whole numbers, and several pages
+ * with different ones give the lowest to the highest.
+ */
+export function printedNote(summary) {
+    const rescaled = summary.pages.filter(
+        (page) => page.print_scale !== undefined && page.print_scale !== 1);
+    if (rescaled.length === 0) return "";
+    const percents = rescaled.map((page) => Math.round(100 * page.print_scale));
+    const lowest = Math.min(...percents);
+    const highest = Math.max(...percents);
+    const at = lowest === highest ? `${lowest} %` : `${lowest} % to ${highest} %`;
+    if (rescaled.length > 1) {
+        return `${rescaled.length} of ${summary.pages.length} pages were printed at ${at} and rescaled.`;
+    }
+    const which = summary.pages.length === 1 ? "The page" : `Page ${rescaled[0].page}`;
+    return `${which} was printed at ${at} and rescaled.`;
+}
+
+/** Up to three sentences: the source tool and sheet size, what was rescaled, how much was recovered. */
 export function summaryHeadline(summary) {
     const tool = TOOLS[summary.flavor] ?? summary.flavor;
     const paper = summary.paper === "mixed" ? "mixed sheet sizes" : `sheet size ${summary.paper}`;
@@ -58,7 +79,8 @@ export function summaryHeadline(summary) {
     } else {
         outcome = `${recovered} of ${total} pages have recovered schematic content.`;
     }
-    return `Read as ${tool} output, ${paper}. ${outcome}`;
+    const note = printedNote(summary);
+    return `Read as ${tool} output, ${paper}. ${note ? `${note} ` : ""}${outcome}`;
 }
 
 function element(tag, text, className) {

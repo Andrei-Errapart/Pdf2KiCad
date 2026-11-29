@@ -84,8 +84,9 @@ This work is based on publicly available and fully synthetic data only.
 - `kicad-cli sch export netlist output_dir/project.kicad_sch` exports a netlist
   for connectivity comparison.
 
-Conversion behavior is also gated by `--paper`, `--no-graphics`,
-`--infer-footprints`, and `--kicad-rcl`; see `README.md` for what each affects.
+Conversion behavior is also gated by `--paper`, `--print-scale`,
+`--no-graphics`, `--infer-footprints`, and `--kicad-rcl`; see `README.md` for
+what each affects.
 
 ## Coding Style & Naming Conventions
 

@@ -6312,6 +6312,11 @@ def main() -> None:
                 file=sys.stderr,
             )
         for page in summary["pages"]:
+            scale = page.get("print_scale", 1.0)
+            rescaled = (
+                f"; printed at {int(100 * scale + 0.5)} %, rescaled"
+                if scale != 1.0 else ""
+            )
             print(
                 f"  [{page['page']:2d}] {page['wires']} wires, "
                 f"{page['buses']} buses, "
@@ -6324,7 +6329,7 @@ def main() -> None:
                 f"{page['standardized_passives']} standard passives, "
                 f"{page['local_labels']} local labels, "
                 f"{page['global_labels']} global labels, "
-                f"{page['power_ports']} power ports",
+                f"{page['power_ports']} power ports{rescaled}",
                 file=sys.stderr,
             )
         print(f"\nDone → {output_dir}/", file=sys.stderr)

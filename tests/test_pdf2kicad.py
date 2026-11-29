@@ -10885,6 +10885,46 @@ class ConversionGateTests(unittest.TestCase):
             self.assertNotIn("Traceback", stderr.getvalue())
             self.assertFalse((Path(directory) / "out").exists())
 
+    def test_command_line_says_which_pages_were_rescaled(self):
+        pdf = synthetic.altium_print_schematic((0.733, 1.0)).pdf
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "board.pdf"
+            path.write_bytes(pdf)
+            argv = ["pdf2kicad", str(path), str(Path(directory) / "out")]
+            stderr = io.StringIO()
+            with mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(sys, "stderr", stderr):
+                pdf2kicad.main()
+        lines = {
+            int(line.split("]")[0].strip(" [")): line
+            for line in stderr.getvalue().splitlines()
+            if line.startswith("  [")
+        }
+        self.assertTrue(lines[1].endswith("; printed at 73 %, rescaled"))
+        self.assertNotIn("printed at", lines[2])
+
+    def test_command_line_rounds_an_exact_half_percent_up(self):
+        # The web page rounds with Math.round, which goes up; Python's
+        # round goes to the even one, 74 % here.
+        pdf = synthetic.altium_print_schematic((0.733, 1.0)).pdf
+        real = pdf2kicad.convert_pdf
+
+        def convert(*arguments, **keywords):
+            output, summary = real(*arguments, **keywords)
+            summary["pages"][0]["print_scale"] = 0.745
+            return output, summary
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "board.pdf"
+            path.write_bytes(pdf)
+            argv = ["pdf2kicad", str(path), str(Path(directory) / "out")]
+            stderr = io.StringIO()
+            with mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(sys, "stderr", stderr), \
+                    mock.patch.object(pdf2kicad, "convert_pdf", convert):
+                pdf2kicad.main()
+        self.assertIn("; printed at 75 %, rescaled", stderr.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
