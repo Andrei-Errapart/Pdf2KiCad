@@ -678,8 +678,13 @@ def detect_paper(pages: list[dict], requested: str) -> str:
     return "A4"
 
 
-def coordinate_transform(paper: str) -> CoordinateTransform:
+def coordinate_transform(
+    paper: str, flavor: str | None = None
+) -> CoordinateTransform:
     scale = PAPER_SCALES[paper]
+    if flavor == "altium":
+        # The factors are Capture's; an Altium sheet is taken as printed.
+        scale = 1.0
     # Capture's source grid is 2.54 mm.  Printed PDFs retain one reduced
     # grid step as the border/origin offset.
     return CoordinateTransform(paper, scale, 2.54 / scale)
@@ -5870,7 +5875,7 @@ def convert_pdf_bytes(
     sheet_names = detect_sheet_names(pages)
     for index, page in enumerate(pages, 1):
         selected_paper = detect_paper([page], paper)
-        transform = coordinate_transform(selected_paper)
+        transform = coordinate_transform(selected_paper, page.get("flavor"))
         if progress:
             progress(index, len(pages))
         semantic = decode_page(page)

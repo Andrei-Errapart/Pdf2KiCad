@@ -63,6 +63,31 @@ class CoordinateTransformTests(unittest.TestCase):
         transform = pdf2kicad.coordinate_transform("A3")
         self.assertEqual(transform.xy(53.34, 55.118), (73.66, 76.2))
 
+    def test_altium_sheets_are_not_scaled_on_any_paper(self):
+        for paper in ("A4", "A3", "A2", "A1", "A0"):
+            with self.subTest(paper=paper):
+                transform = pdf2kicad.coordinate_transform(paper, "altium")
+                self.assertEqual(transform.paper, paper)
+                self.assertEqual(transform.xy(53.34, 55.15), (50.8, 52.61))
+                self.assertEqual(transform.xy(411.35, 290.7), (408.81, 288.16))
+                self.assertEqual(transform.delta(7.62), 7.62)
+                self.assertEqual(
+                    transform.source(408.81, 288.16), (411.35, 290.7)
+                )
+
+    def test_orcad_sheets_keep_the_capture_print_factors(self):
+        for paper, scale in (
+            ("A4", 1), ("A3", 10 / 7), ("A2", 2), ("A1", 20 / 7), ("A0", 4)
+        ):
+            for flavor in ("orcad", None):
+                with self.subTest(paper=paper, flavor=flavor):
+                    self.assertEqual(
+                        pdf2kicad.coordinate_transform(paper, flavor),
+                        pdf2kicad.CoordinateTransform(
+                            paper, scale, 2.54 / scale
+                        ),
+                    )
+
     def test_paper_is_detected_from_title_block(self):
         page = {
             "width": 297.0,

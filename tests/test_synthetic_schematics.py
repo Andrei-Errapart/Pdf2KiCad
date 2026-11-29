@@ -551,6 +551,140 @@ class SyntheticAltiumSchematicTests(
             )
 
 
+def enlarge_pages(schematic, *sizes) -> bytes:
+    """The schematic's PDF on larger pages, one size in mm for each page.
+
+    The drawing keeps its scale and its place at the bottom right.
+    """
+    document = fitz.open(stream=schematic.pdf, filetype="pdf")
+    for page, (width, height) in zip(document, sizes, strict=True):
+        right, top = page.rect.width, height * synthetic.MM
+        page.set_mediabox(
+            fitz.Rect(right - width * synthetic.MM, 0, right, top)
+        )
+    return document.tobytes(no_new_id=True)
+
+
+class SheetScaleTests(unittest.TestCase):
+    """Altium sheets keep their scale on every paper, Capture's do not."""
+
+    A4, A3, A2 = (297, 210), (420, 297), (594, 420)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.orcad = synthetic.orcad_schematic()
+        cls.altium = synthetic.altium_schematic()
+
+    @staticmethod
+    def convert(pdf, **options):
+        files, summary = pdf2kicad.convert_pdf_bytes(
+            pdf, "board.pdf", **options
+        )
+        return summary, [
+            read_sheet(page["sheet_file"], files[page["sheet_file"]])
+            for page in summary["pages"]
+        ]
+
+    @staticmethod
+    def placed(sheet, dx=0, dy=0):
+        """What connects on a sheet, with its place moved by dx, dy mm."""
+
+        def moved(point):
+            return point[0] + 100 * dx, point[1] + 100 * dy
+
+        return {
+            "wires": [
+                (moved(start), moved(end)) for start, end in sheet.wires
+            ],
+            "junctions": [moved(point) for point in sheet.junctions],
+            "no_connects": [moved(point) for point in sheet.no_connects],
+            "labels": [(*label, moved(at)) for *label, at in sheet.labels],
+            "power": [(*power, moved(at)) for *power, at in sheet.power],
+            "pins": [(*pin, moved(at)) for *pin, at in sheet.pins],
+        }
+
+    def test_full_size_altium_sheets_larger_than_a4_keep_their_scale(self):
+        for rcl in (False, True):
+            _summary, originals = self.convert(
+                self.altium.pdf, use_kicad_rcl=rcl
+            )
+            for paper, (width, height) in (("A3", self.A3), ("A2", self.A2)):
+                with self.subTest(paper=paper, rcl=rcl):
+                    summary, sheets = self.convert(
+                        enlarge_pages(self.altium, *[(width, height)] * 2),
+                        use_kicad_rcl=rcl,
+                    )
+                    self.assertEqual(summary["paper"], paper)
+                    for sheet, original in zip(sheets, originals, strict=True):
+                        self.assertIn(f'(paper "{paper}")', sheet.text)
+                        self.assertEqual(
+                            self.placed(sheet),
+                            self.placed(original, width - 297, height - 210),
+                        )
+                    self.assertEqual(netlist(sheets), netlist(originals))
+                    # The border is drawn 10 mm short of the page's corner.
+                    corner = f"(xy {width - 12.54:.2f} {height - 12.54:.2f})"
+                    self.assertIn(corner, sheets[0].text)
+
+    def test_altium_sheets_of_different_sizes_have_the_same_scale(self):
+        _summary, originals = self.convert(self.altium.pdf)
+        summary, sheets = self.convert(
+            enlarge_pages(self.altium, self.A4, self.A3)
+        )
+        self.assertEqual(
+            [page["paper"] for page in summary["pages"]], ["A4", "A3"]
+        )
+        self.assertEqual(self.placed(sheets[0]), self.placed(originals[0]))
+        self.assertEqual(
+            self.placed(sheets[1]), self.placed(originals[1], 123, 87)
+        )
+
+    def test_chosen_paper_does_not_scale_an_altium_sheet(self):
+        for rcl in (False, True):
+            _summary, originals = self.convert(
+                self.altium.pdf, use_kicad_rcl=rcl
+            )
+            for paper in ("A4", "A3", "A2", "A1", "A0"):
+                with self.subTest(paper=paper, rcl=rcl):
+                    summary, sheets = self.convert(
+                        self.altium.pdf, paper=paper, use_kicad_rcl=rcl
+                    )
+                    self.assertEqual(summary["paper"], paper)
+                    self.assertEqual(
+                        [sheet.text for sheet in sheets],
+                        [
+                            original.text.replace(
+                                '(paper "A4")', f'(paper "{paper}")'
+                            )
+                            for original in originals
+                        ],
+                    )
+
+    def test_chosen_paper_scales_an_orcad_sheet(self):
+        for paper, scale in (("A4", 1), ("A3", 10 / 7), ("A2", 2)):
+            with self.subTest(paper=paper):
+                summary, sheets = self.convert(self.orcad.pdf, paper=paper)
+                self.assertEqual(summary["paper"], paper)
+                for sheet, expected in zip(
+                    sheets, self.orcad.sheets, strict=True
+                ):
+                    self.assertEqual(
+                        sorted(sheet.junctions),
+                        sorted(
+                            (_iu(x * scale - 2.54), _iu(y * scale - 2.54))
+                            for x, y in expected.junctions
+                        ),
+                    )
+
+    def test_chosen_paper_scales_an_altium_sheet_read_as_orcad(self):
+        summary, sheets = self.convert(
+            self.altium.pdf, paper="A3", flavor="orcad"
+        )
+        self.assertEqual(summary["flavor"], "orcad")
+        # A stroke drawn from (70, 65) to (95, 65) mm.
+        self.assertIn("(xy 97.46 90.32) (xy 133.17 90.32)", sheets[0].text)
+
+
 def rewrite(schematic, *, cover=False, append=None, **metadata) -> bytes:
     """The schematic's PDF with other metadata and, if asked, more pages."""
     document = fitz.open(stream=schematic.pdf, filetype="pdf")

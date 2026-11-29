@@ -61,11 +61,12 @@ Everything not attributed below is invented:
   connectors pages), "pdf2kicad: keep a multi-unit part's designator
   from a pinless box" (U1), "pdf_dump: keep the pins of not-fitted
   Altium parts with a rectangle body" (J3, J4, U4 and U6), "pdf2kicad:
-  take Altium designators off the prefix list" (JB1, LOGO1 and RoHS1) and
-  "pdf2kicad: keep passives connected with --kicad-rcl" (PROG_B);
+  take Altium designators off the prefix list" (JB1, LOGO1 and RoHS1),
+  "pdf2kicad: keep passives connected with --kicad-rcl" (PROG_B) and
+  "pdf2kicad: keep the scale of Altium sheets on every paper";
   beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
-  -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz, -5bh and -zqh; the design
-  document `doc/specs/2026-11-29-altium-print-scale-design.md`;
+  -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz, -5bh, -zqh and -zau;
+  the design document `doc/specs/2026-11-29-altium-print-scale-design.md`;
   the drawing counts quoted in `README.md`.
 
 ### TE0725 FPGA module, Trenz Electronic
@@ -80,10 +81,11 @@ Everything not attributed below is invented:
   Altium parts with a rectangle body" (J3 and U8), "pdf_dump: read
   Altium bodies drawn as one closed path" (the power page),
   "pdf2kicad: take Altium designators off the prefix list" (JB1 and
-  LOGO1) and "pdf2kicad: keep passives connected with --kicad-rcl";
+  LOGO1), "pdf2kicad: keep passives connected with --kicad-rcl" and
+  "pdf2kicad: keep the scale of Altium sheets on every paper";
   beads Pdf2KiCad-90z and -01x (the not-fitted R23/R24 on page 9), -9i6
   (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
-  -1ul, -7tl, -vqz, -5bh, -zqh, -rq5 and -w3f; the design document
+  -1ul, -7tl, -vqz, -5bh, -zqh, -rq5, -w3f and -zau; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`.
 
 ### WeAct STM32G474 core board V10, WeAct Studio

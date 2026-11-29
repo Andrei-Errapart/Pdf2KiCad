@@ -136,7 +136,8 @@ needed. Set `PDF2KICAD_VENV` to use an existing virtual environment.
 Useful options:
 
 ```text
---paper auto|A0|A1|A2|A3|A4  select the source Capture sheet size
+--paper auto|A0|A1|A2|A3|A4  select the sheet size; an OrCAD sheet is scaled
+                               to it, an Altium sheet is not
 --flavor auto|orcad|altium     select the authoring EDA tool (auto reads the
                                PDF metadata, then the drawing colors)
 --no-graphics                  omit the residual PDF vector/text trace
@@ -145,10 +146,13 @@ Useful options:
 --summary-json                 print machine-readable recovery counts
 ```
 
-Automatic paper detection reads each page's title block, so mixed-size PDFs
-are supported. The output directory contains a root `.kicad_sch`, one child
-schematic per PDF page, and a `.kicad_pro` file. When the PDF contains a
-worksheet, the output also contains a project-local `.kicad_wks`; PDFs without
+Automatic paper detection reads the title block of each OrCAD page and takes
+the size of each Altium page itself, so mixed-size PDFs are supported. An OrCAD
+sheet is enlarged by the factor with which Capture prints that sheet size on
+A4; an Altium sheet keeps its printed size on every paper, so `--paper` only
+chooses the sheet it is placed on. The output directory contains a root
+`.kicad_sch`, one child schematic per PDF page, and a `.kicad_pro` file. When
+the PDF contains a worksheet, the output also contains a project-local `.kicad_wks`; PDFs without
 a detected worksheet continue to use KiCad's configured drawing sheet. Child
 sheet filenames use
 the source page number and a reconstructed, sanitized page heading, matching
