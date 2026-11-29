@@ -18,10 +18,13 @@ Usage:
 
 from __future__ import annotations
 
+import cmath
+import itertools
 import json
 import math
 import re
 import sys
+from dataclasses import dataclass
 
 try:
     import fitz  # PyMuPDF
@@ -2252,6 +2255,211 @@ def _joining_pin_stubs(
         ):
             stubs.add(index)
     return stubs
+
+
+# Altium's drawing unit, its default grid, and how far inside the outer of the
+# two rectangles it draws around a sheet the inner one lies, at full size.
+ALTIUM_UNIT_MM = 0.254
+ALTIUM_GRID_MM = 1.27
+ALTIUM_MARGIN_MM = 5.08
+# Width and height of the outer rectangle of each sheet style, in units.
+ALTIUM_SHEET_STYLES = (
+    # A4 to A0
+    (1150, 760), (1550, 1110), (2230, 1570), (3150, 2230), (4460, 3150),
+    # A to E
+    (950, 750), (1500, 950), (2000, 1500), (3200, 2000), (4200, 3200),
+    # Letter, Legal, Tabloid
+    (1100, 850), (1400, 850), (1700, 1100),
+    # OrCAD A to E
+    (990, 790), (1540, 990), (2060, 1560), (3260, 2060), (4280, 3280),
+)
+# Below, a symbol's fill and outline can look like a border; above, a sheet
+# is recognized as printed.
+ALTIUM_PRINT_SCALES = (0.3, 0.95)
+# No side of a border printed within that range is shorter: the inner one of
+# the smallest style is 69.3 x 54.1 mm at 0.3, 68.9 x 53.7 with the tolerances.
+ALTIUM_MIN_BORDER_MM = (68.0, 53.0)
+ALTIUM_BORDER_TOL = 0.1
+# Wire ends at fewer places than this on either axis do not show a grid.
+ALTIUM_MIN_GRID_ENDS = 12
+
+
+@dataclass(frozen=True)
+class PrintScale:
+    """How much smaller than its own size a sheet was printed."""
+
+    scale: float = 1.0
+    # The outer rectangle, as printed.
+    border: tuple[float, float, float, float] | None = None
+    # Of the wire grid's x and y, in full-size millimetres.
+    phase: tuple[float, float] | None = None
+
+
+def _large_sides(page_data: dict) -> tuple[list[dict], list[dict]]:
+    """The horizontal and the vertical lines long enough for a border."""
+    min_width, min_height = ALTIUM_MIN_BORDER_MM
+    lines = [line for line in page_data["lines"] if _is_axis_aligned(line)]
+    return (
+        [line for line in lines if abs(line["x2"] - line["x1"]) >= min_width],
+        [line for line in lines if abs(line["y2"] - line["y1"]) >= min_height],
+    )
+
+
+def _large_rectangles(
+    page_data: dict,
+) -> list[tuple[float, float, float, float]]:
+    """The rectangles large enough for a border, drawn as one or as four lines
+    that meet at their corners.
+    """
+    min_width, min_height = ALTIUM_MIN_BORDER_MM
+    rectangles = []
+    for rectangle in page_data["rectangles"]:
+        x0, x1 = sorted((rectangle["x0"], rectangle["x1"]))
+        y0, y1 = sorted((rectangle["y0"], rectangle["y1"]))
+        if x1 - x0 >= min_width and y1 - y0 >= min_height:
+            rectangles.append((x0, y0, x1, y1))
+
+    def meet(first, second):
+        return _points_close(first, second, ALTIUM_BORDER_TOL)
+
+    # Each row from left to right and each column from top to bottom, once:
+    # a side drawn over and over would multiply the rectangles.
+    horizontals, verticals = _large_sides(page_data)
+    rows = sorted({
+        tuple(sorted(points)) for points in map(_line_points, horizontals)
+    })
+    columns = sorted({
+        tuple(sorted(points, key=lambda point: point[1]))
+        for points in map(_line_points, verticals)
+    })
+    for top_left, top_right in rows:
+        lefts = [column for column in columns if meet(column[0], top_left)]
+        rights = [column for column in columns if meet(column[0], top_right)]
+        for left, right in itertools.product(lefts, rights):
+            for bottom_left, bottom_right in rows:
+                if meet(left[1], bottom_left) and meet(right[1], bottom_right):
+                    rectangles.append((
+                        (left[0][0] + left[1][0]) / 2,
+                        (top_left[1] + top_right[1]) / 2,
+                        (right[0][0] + right[1][0]) / 2,
+                        (bottom_left[1] + bottom_right[1]) / 2,
+                    ))
+    return rectangles
+
+
+def _altium_borders(
+    page_data: dict,
+) -> list[tuple[float, tuple[float, float, float, float]]]:
+    """Scale and outer rectangle of everything drawn like a sheet's border.
+
+    Two nested rectangles, the outer one of a sheet style's shape and the
+    inner one at the margin inside it, are a border.  No style is taller than
+    wide, so a sheet that lies turned on the page has none.
+    """
+    rectangles = _large_rectangles(page_data)
+    borders = []
+    for outer in rectangles:
+        x0, y0, x1, y1 = outer
+        for width, height in ALTIUM_SHEET_STYLES:
+            across = (x1 - x0) / (width * ALTIUM_UNIT_MM)
+            down = (y1 - y0) / (height * ALTIUM_UNIT_MM)
+            scale = (across + down) / 2
+            if abs(across - down) > 0.005 * scale:
+                continue
+            margin = ALTIUM_MARGIN_MM * scale
+            tolerance = max(ALTIUM_BORDER_TOL, 0.02 * margin)
+            inside = (x0 + margin, y0 + margin, x1 - margin, y1 - margin)
+            if any(
+                all(abs(a - b) <= tolerance for a, b in zip(inner, inside))
+                for inner in rectangles
+            ):
+                borders.append((scale, outer))
+    return borders
+
+
+def _wire_ends(
+    page_data: dict, scale: float
+) -> tuple[list[float], list[float]]:
+    """The distinct x and y of the ends of wires printed at ``scale``."""
+    xs = set()
+    ys = set()
+    for line in page_data["lines"]:
+        if (
+            _snap_altium_color(line.get("color")) == ALTIUM_WIRE_COLOR
+            and _is_solid(line)
+            and not line.get("closed")
+            and _is_axis_aligned(line)
+            and float(line.get("width") or 0.0) >= 0.1 * scale
+        ):
+            xs.update((line["x1"], line["x2"]))
+            ys.update((line["y1"], line["y2"]))
+    return sorted(xs), sorted(ys)
+
+
+def _grid_mean(values: list[float], pitch: float) -> complex:
+    """The mean of the values' phases in a grid of ``pitch``.
+
+    Its length is 1 where all values are whole steps apart and near 0 where
+    they are anywhere; its angle is their place between two steps.
+    """
+    return sum(
+        cmath.exp(2j * math.pi * value / pitch) for value in values
+    ) / len(values)
+
+
+def estimate_print_scale(
+    page_data: dict, requested: float | None = None
+) -> PrintScale:
+    """The scale an Altium page was printed at, by its border and wires.
+
+    ``page_data`` is the page as extracted, in millimetres, its colors not
+    yet snapped.  Where the scale is not certain it is 1: a wrong one damages
+    the whole sheet.  ``requested``, the scale the user gave, is not used yet.
+    """
+    lowest, highest = ALTIUM_PRINT_SCALES
+    borders = [
+        border for border in _altium_borders(page_data) if border[0] >= lowest
+    ]
+    scales = [scale for scale, _outer in borders]
+    if (
+        not borders
+        or max(scales) > highest
+        # One sheet's border can be found twice, as fill and outline, but
+        # then at nearly the same scale and place.
+        or max(scales) > 1.01 * min(scales)
+        or any(
+            first[2] <= second[0] or second[2] <= first[0]
+            or first[3] <= second[1] or second[3] <= first[1]
+            for (_, first), (_, second) in itertools.combinations(borders, 2)
+        )
+    ):
+        return PrintScale()
+    scale, outer = max(borders, key=lambda border: border[1][2] - border[1][0])
+
+    ends = _wire_ends(page_data, scale)
+    if min(map(len, ends)) < ALTIUM_MIN_GRID_ENDS:
+        return PrintScale(scale, outer)
+
+    def fit(pitch):
+        return min(abs(_grid_mean(values, pitch)) for values in ends)
+
+    # Within 1 % of the border's scale, the one whose grid the ends fit best.
+    refined = max(
+        (scale * (1 + step / 10000) for step in range(-100, 101)),
+        key=lambda candidate: fit(ALTIUM_GRID_MM * candidate),
+    )
+    pitch = ALTIUM_GRID_MM * refined
+    if fit(pitch) >= 0.6:
+        x_phase, y_phase = (
+            cmath.phase(_grid_mean(values, pitch)) / (2 * math.pi)
+            * ALTIUM_GRID_MM
+            for values in ends
+        )
+        return PrintScale(refined, outer, (x_phase, y_phase))
+    if fit(ALTIUM_GRID_MM) >= 0.8:
+        # The wires lie on the full-size grid and contradict the border.
+        return PrintScale()
+    return PrintScale(scale, outer)
 
 
 def normalize_altium_page(page_data: dict) -> None:

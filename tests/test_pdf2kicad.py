@@ -4224,6 +4224,92 @@ def altium_page(**overrides):
     return page
 
 
+def drawn_rectangle(x0, y0, x1, y1, drawn="rectangle", color="#000000",
+                    fill=None, width=0.042):
+    """A rectangle as extraction gives it: ``(lines, rectangles)``.
+
+    ``drawn`` is "rectangle" for one primitive, "lines" for four lines, not
+    all in the same direction, or "outline" for the four of a closed path.
+    """
+    x0, y0, x1, y1 = (round(value, 3) for value in (x0, y0, x1, y1))
+    if drawn == "rectangle":
+        return [], [{"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                     "color": color, "fill": fill, "width": width}]
+    if drawn == "lines":
+        closed = {}
+        sides = ((x1, y0, x0, y0), (x1, y0, x1, y1),
+                 (x0, y1, x1, y1), (x0, y1, x0, y0))
+    else:
+        closed = {"closed": True}
+        sides = ((x0, y0, x1, y0), (x1, y0, x1, y1),
+                 (x1, y1, x0, y1), (x0, y1, x0, y0))
+    return [altium_line(color, *side, width, **closed) for side in sides], []
+
+
+# Altium's sheet styles: width and height of the outer border, in units of
+# 0.254 mm.
+ALTIUM_SHEETS = {
+    "A4": (1150, 760), "A3": (1550, 1110), "A2": (2230, 1570),
+    "A1": (3150, 2230), "A0": (4460, 3150),
+    "A": (950, 750), "B": (1500, 950), "C": (2000, 1500),
+    "D": (3200, 2000), "E": (4200, 3200),
+    "Letter": (1100, 850), "Legal": (1400, 850), "Tabloid": (1700, 1100),
+    "OrCAD A": (990, 790), "OrCAD B": (1540, 990), "OrCAD C": (2060, 1560),
+    "OrCAD D": (3260, 2060), "OrCAD E": (4280, 3280),
+}
+
+
+def altium_border(scale, style=ALTIUM_SHEETS["A4"], middle=(148.5, 105.0), *,
+                  too_wide=0.0, further_in=0.0, inwards=0.0,
+                  drawn=("rectangle", "rectangle")):
+    """The two rectangles Altium draws around a sheet, as printed at
+    ``scale`` around ``middle``: ``(lines, rectangles)``, the outer first.
+
+    ``style`` is the sheet's size as in ALTIUM_SHEETS.  The border is
+    ``too_wide`` for its height, a fraction, both rectangles are ``inwards``
+    smaller on every side, and the inner one lies ``further_in`` on every
+    side.  ``drawn`` is how the outer and the inner one are drawn.
+    """
+    half_width = style[0] * 0.254 * scale * (1 + too_wide / 2) / 2
+    half_height = style[1] * 0.254 * scale * (1 - too_wide / 2) / 2
+    lines, rectangles = [], []
+    for inset, kind in zip((0.0, 5.08 * scale + further_in), drawn):
+        inset += inwards
+        parts = drawn_rectangle(
+            middle[0] - half_width + inset, middle[1] - half_height + inset,
+            middle[0] + half_width - inset, middle[1] + half_height - inset,
+            kind,
+        )
+        lines += parts[0]
+        rectangles += parts[1]
+    return lines, rectangles
+
+
+def printed_grid(count, scale, start=0.0, step=1, pitch=1.27, moved=0):
+    """``count`` coordinates on every ``step``-th line of a grid from
+    ``start`` on, all in full-size mm, as printed at ``scale``.
+
+    ``moved`` of them, spread evenly, are half a pitch off the grid.
+    """
+    off_grid = {round((index + 0.5) * count / moved - 0.5)
+                for index in range(moved)}
+    return [
+        round((start + pitch * (index * step + (index in off_grid) / 2))
+              * scale, 3)
+        for index in range(count)
+    ]
+
+
+def altium_wires(xs, ys, color="#000080", width=0.254, **extra):
+    """Level wires whose ends lie at all of ``xs`` and ``ys`` and no other."""
+    return [
+        altium_line(color, xs[2 * index % len(xs)], ys[index % len(ys)],
+                    xs[(2 * index + 1) % len(xs)], ys[index % len(ys)],
+                    width, **extra)
+        for index in range(max(len(xs), len(ys)))
+    ]
+
+
 def junction_dot_curves(x, y, radius=0.25, color="#4b4b94"):
     return [
         {
@@ -8497,6 +8583,428 @@ class AltiumShiftedPaletteTests(unittest.TestCase):
         self.assertEqual(
             [label["name"] for label in semantic["global_labels"]], ["SIG_A"]
         )
+
+
+class AltiumPrintScaleTests(unittest.TestCase):
+    """The scale a sheet was printed at, told from its border and wires."""
+
+    def page(self, *borders, lines=(), rectangles=(), **overrides):
+        return altium_page(
+            lines=[*lines,
+                   *(side for border in borders for side in border[0])],
+            rectangles=[*rectangles,
+                        *(box for border in borders for box in border[1])],
+            **overrides,
+        )
+
+    def wired(self, border, xs, ys, **stroke):
+        """An A4 sheet with its border at scale ``border``, and wires."""
+        return self.page(altium_border(border),
+                         lines=altium_wires(xs, ys, **stroke))
+
+    def estimate(self, page):
+        before = copy.deepcopy(page)
+        printed = pdf_dump.estimate_print_scale(page)
+        self.assertEqual(page, before)
+        return printed
+
+    def assert_scale(self, page, scale, delta=0.001, phase=False):
+        printed = self.estimate(page)
+        self.assertAlmostEqual(printed.scale, scale, delta=delta)
+        self.assertIsNotNone(printed.border)
+        self.assertEqual(printed.phase is not None, phase)
+        return printed
+
+    def assert_as_printed(self, page):
+        self.assertEqual(self.estimate(page), pdf_dump.PrintScale(1.0))
+
+    def assert_fit(self, values, pitch, fit):
+        self.assertAlmostEqual(
+            abs(pdf_dump._grid_mean(values, pitch)), fit, delta=0.005
+        )
+
+    def test_every_sheet_style_gives_its_scale(self):
+        for name, style in ALTIUM_SHEETS.items():
+            for scale in (0.94, 0.733, 0.5, 0.31):
+                grid = printed_grid(14, scale, start=20.0, step=5)
+                wires = altium_wires(grid, grid)
+                with self.subTest(name, scale=scale):
+                    border = altium_border(scale, style)
+                    self.assert_scale(self.page(border), scale)
+                    self.assert_scale(self.page(border, lines=wires), scale,
+                                      phase=True)
+                    for drawn in (("lines", "lines"), ("outline", "outline"),
+                                  ("rectangle", "lines")):
+                        border = altium_border(scale, style, drawn=drawn)
+                        self.assert_scale(self.page(border), scale)
+
+    def test_full_size_and_enlarged_sheets_stay_as_printed(self):
+        for name, style in ALTIUM_SHEETS.items():
+            for scale in (0.97, 1.0, 1.1, 1.41, 2.0):
+                grid = printed_grid(14, scale, start=20.0, step=5)
+                wires = altium_wires(grid, grid)
+                with self.subTest(name, scale=scale):
+                    for drawn in ("rectangle", "lines", "outline"):
+                        page = self.page(
+                            altium_border(scale, style, drawn=(drawn, drawn))
+                        )
+                        self.assertTrue(pdf_dump._altium_borders(page))
+                        self.assert_as_printed(page)
+                        page["lines"] += wires
+                        self.assert_as_printed(page)
+
+    def test_the_outer_border_is_given_as_printed(self):
+        for drawn in ("rectangle", "lines", "outline"):
+            page = self.page(altium_border(0.5, drawn=(drawn, drawn)))
+            with self.subTest(drawn=drawn):
+                self.assertEqual(
+                    self.estimate(page),
+                    pdf_dump.PrintScale(
+                        0.5, (75.475, 56.74, 221.525, 153.26), None
+                    ),
+                )
+
+    def test_sides_and_corners_may_be_given_in_any_order(self):
+        for drawn in ("rectangle", "lines", "outline"):
+            page = self.page(altium_border(0.5, drawn=(drawn, drawn)))
+            page["lines"].reverse()
+            page["rectangles"].reverse()
+            for side in page["lines"]:
+                side["x1"], side["x2"] = side["x2"], side["x1"]
+                side["y1"], side["y2"] = side["y2"], side["y1"]
+            for box in page["rectangles"]:
+                box["x0"], box["x1"] = box["x1"], box["x0"]
+                box["y0"], box["y1"] = box["y1"], box["y0"]
+            with self.subTest(drawn=drawn):
+                self.assert_scale(page, 0.5)
+
+    def test_sides_drawn_over_each_other_are_one_rectangle(self):
+        page = self.page(altium_border(0.5, drawn=("lines", "lines")))
+        page["lines"] += [
+            altium_line("#ff0000", side["x2"], side["y2"], side["x1"],
+                        side["y1"])
+            for side in page["lines"]
+        ]
+        self.assertEqual(len(pdf_dump._large_rectangles(page)), 2)
+        self.assert_scale(page, 0.5)
+
+    def test_lines_of_a_border_meet_at_its_corners(self):
+        # Each end of each side, drawn back from its corner.
+        for index in range(8):
+            for end in "12":
+                for gap in (0.09, 0.12):
+                    page = self.page(
+                        altium_border(0.5, drawn=("lines", "lines"))
+                    )
+                    side = page["lines"][index]
+                    level = side["y1"] == side["y2"]
+                    key = ("x" if level else "y") + end
+                    middle = 148.5 if level else 105.0
+                    side[key] += math.copysign(gap, middle - side[key])
+                    with self.subTest(index=index, end=end, gap=gap):
+                        if gap < 0.1:
+                            self.assert_scale(page, 0.5)
+                        else:
+                            self.assert_as_printed(page)
+
+    def test_pages_without_a_border_stay_as_printed(self):
+        outer, inner = altium_border(0.5)[1]
+        for name, page in (
+            ("empty", self.page()),
+            ("portrait", self.page(altium_border(0.5, (760, 1150)))),
+            ("custom size", self.page(altium_border(0.5, (1250, 760)))),
+            ("outer rectangle", self.page(rectangles=[outer])),
+            ("inner rectangle", self.page(rectangles=[inner])),
+            ("outer one twice", self.page(rectangles=[outer, outer])),
+        ):
+            with self.subTest(name):
+                self.assert_as_printed(page)
+
+    def test_range_of_scales(self):
+        for scale in (0.305, 0.945):
+            with self.subTest(scale=scale):
+                self.assert_scale(self.page(altium_border(scale)), scale)
+        for scale in (0.295, 0.955):
+            page = self.page(altium_border(scale))
+            with self.subTest(scale=scale):
+                self.assertEqual(len(pdf_dump._altium_borders(page)), 1)
+                self.assert_as_printed(page)
+
+    def test_width_and_height_agree(self):
+        for too_wide in (0.004, -0.004):
+            with self.subTest(too_wide=too_wide):
+                border = altium_border(0.5, too_wide=too_wide)
+                self.assert_scale(self.page(border), 0.5, delta=0.0001)
+        for too_wide in (0.006, -0.006):
+            with self.subTest(too_wide=too_wide):
+                border = altium_border(0.5, too_wide=too_wide)
+                self.assert_as_printed(self.page(border))
+
+    def test_the_inner_border_lies_at_the_margin(self):
+        for further_in in (0.09, -0.09):
+            with self.subTest(further_in=further_in):
+                border = altium_border(0.5, further_in=further_in)
+                self.assert_scale(self.page(border), 0.5)
+        for further_in in (0.12, -0.12):
+            with self.subTest(further_in=further_in):
+                border = altium_border(0.5, further_in=further_in)
+                self.assert_as_printed(self.page(border))
+        # 2 % of the margin, 0.203 mm, where that is more than 0.1 mm.
+        for further_in, found in (
+            (0.15, 1), (0.2, 1), (-0.2, 1), (0.21, 0), (-0.21, 0),
+        ):
+            with self.subTest(further_in=further_in, scale=2.0):
+                border = altium_border(2.0, further_in=further_in)
+                self.assertEqual(
+                    len(pdf_dump._altium_borders(self.page(border))), found
+                )
+
+    def test_the_inner_border_lies_at_the_margin_on_every_side(self):
+        for key in ("x0", "y0", "x1", "y1"):
+            page = self.page(altium_border(0.5))
+            page["rectangles"][1][key] += 0.2
+            with self.subTest(key=key):
+                self.assert_as_printed(page)
+
+    def test_the_size_filter_keeps_the_smallest_border(self):
+        for drawn in ("rectangle", "lines"):
+            page = self.page(altium_border(
+                0.301, ALTIUM_SHEETS["A"], too_wide=0.004,
+                further_in=0.099, drawn=(drawn, drawn),
+            ))
+            with self.subTest(drawn=drawn):
+                self.assert_scale(page, 0.301)
+                x0, y0, x1, y1 = pdf_dump._large_rectangles(page)[1]
+                self.assertAlmostEqual(x1 - x0, 69.52, delta=0.005)
+                self.assertAlmostEqual(y1 - y0, 53.97, delta=0.005)
+
+    def test_the_size_filter_takes_nothing_smaller(self):
+        level = [altium_line("#000000", 10.0, 10.0, 10.0 + length, 10.0)
+                 for length in (67.9, 68.1)]
+        upright = [altium_line("#000000", 10.0, 10.0 + length, 10.0, 10.0)
+                   for length in (52.9, 53.1)]
+        sloped = [altium_line("#000000", 10.0, 10.0, 100.0, 10.1),
+                  altium_line("#000000", 10.0, 10.0, 10.1, 100.0)]
+        boxes = [drawn_rectangle(10.0, 10.0, 10.0 + width, 10.0 + height)
+                 for width, height in ((67.9, 60.0), (80.0, 52.9),
+                                       (68.1, 53.1))]
+        page = self.page(*boxes, lines=level + upright + sloped)
+        self.assertEqual(pdf_dump._large_sides(page), (level[1:], upright[1:]))
+        self.assertEqual(pdf_dump._large_rectangles(page),
+                         [(10.0, 10.0, 78.1, 63.1)])
+
+    def test_several_sheets_on_a_page_stay_as_printed(self):
+        for middles in (
+            ((75.0, 105.0), (225.0, 105.0)),
+            ((225.0, 105.0), (75.0, 105.0)),
+            ((148.5, 55.0), (148.5, 155.0)),
+            ((148.5, 155.0), (148.5, 55.0)),
+        ):
+            page = self.page(*(altium_border(0.5, middle=middle)
+                               for middle in middles))
+            with self.subTest(middles=middles):
+                self.assertEqual(len(pdf_dump._altium_borders(page)), 2)
+                self.assert_as_printed(page)
+
+    def test_the_widest_of_nearly_equal_borders_counts(self):
+        for scale, other in ((0.5, 0.504), (0.504, 0.5)):
+            page = self.page(altium_border(scale), altium_border(other))
+            with self.subTest(scale=scale, other=other):
+                self.assert_scale(page, 0.504, delta=0.0001)
+        for scale, other in (
+            (0.5, 0.506), (0.506, 0.5), (0.5, 1.0), (1.0, 0.5),
+        ):
+            page = self.page(altium_border(scale), altium_border(other))
+            with self.subTest(scale=scale, other=other):
+                self.assert_as_printed(page)
+
+    def test_any_border_near_full_size_leaves_the_page_as_printed(self):
+        # An A3 border around an A4 one.
+        wide = altium_border(0.945, ALTIUM_SHEETS["A3"])
+        narrow = altium_border(0.952)
+        self.assert_scale(self.page(wide), 0.945)
+        self.assert_as_printed(self.page(wide, narrow))
+
+    def test_a_box_like_a_tiny_border_is_ignored(self):
+        # Large enough for the size filter but below the range, inside the
+        # border or beside it.
+        for middle in ((148.5, 105.0), (148.5, 200.0)):
+            page = self.page(altium_border(0.5),
+                             altium_border(0.295, middle=middle))
+            with self.subTest(middle=middle):
+                self.assertEqual(len(pdf_dump._altium_borders(page)), 2)
+                self.assert_scale(page, 0.5)
+
+    def test_fill_and_outline_of_a_body_are_no_border(self):
+        fill = drawn_rectangle(20.0, 20.0, 30.16, 27.62, color=None,
+                               fill="#ffffb0")
+        outline = drawn_rectangle(19.98, 19.98, 30.18, 27.64, color="#800000")
+        self.assert_scale(self.page(fill, outline, altium_border(0.5)), 0.5)
+
+    def test_fill_and_outline_of_a_border_are_one_sheet(self):
+        outline = altium_border(0.78)
+        fill = altium_border(0.78, inwards=0.2)
+        for borders in ((outline, fill), (fill, outline)):
+            page = self.page(*borders)
+            self.assertEqual(len(pdf_dump._altium_borders(page)), 2)
+            printed = self.assert_scale(page, 0.78)
+            wide = outline[1][0]
+            self.assertEqual(printed.border,
+                             (wide["x0"], wide["y0"], wide["x1"], wide["y1"]))
+
+    def test_wires_refine_the_scale(self):
+        xs = printed_grid(40, 0.733, start=40.4, step=3)
+        ys = printed_grid(40, 0.733, start=24.93, step=3)
+        for too_large in (1.004, 1.009, 0.991):
+            with self.subTest(too_large=too_large):
+                printed = self.assert_scale(
+                    self.wired(0.733 * too_large, xs, ys), 0.733,
+                    delta=0.00005, phase=True,
+                )
+                # 40.4 is 32 * 1.27 - 0.24, and 24.93 is 20 * 1.27 - 0.47.
+                self.assertAlmostEqual(printed.phase[0], -0.24, delta=0.01)
+                self.assertAlmostEqual(printed.phase[1], -0.47, delta=0.01)
+
+    def test_phase_is_that_of_the_wires(self):
+        printed = self.assert_scale(
+            self.wired(0.733 * 1.004, printed_grid(40, 0.733, start=0.4),
+                       printed_grid(40, 0.733, start=-0.2)),
+            0.733, delta=0.00005, phase=True,
+        )
+        self.assertAlmostEqual(printed.phase[0], 0.4, delta=0.01)
+        self.assertAlmostEqual(printed.phase[1], -0.2, delta=0.01)
+
+    def test_wires_refine_by_up_to_one_percent(self):
+        # The border is 1.5 % off.  Even 1 % closer the ends, spread over
+        # 120 steps of the grid, fit it badly: the border's scale holds.
+        grid = printed_grid(40, 0.733, start=20.0, step=3)
+        self.assert_scale(self.wired(0.733 * 1.015, grid, grid),
+                          0.733 * 1.015, delta=0.0001)
+
+    def test_few_wires_do_not_refine(self):
+        dozen = printed_grid(12, 0.498, start=20.0, step=5)
+        fewer = dozen[:11]
+        self.assert_scale(self.wired(0.5, dozen, dozen), 0.498, delta=0.0001,
+                          phase=True)
+        for xs, ys in ((fewer, dozen), (dozen, fewer)):
+            page = self.wired(0.5, xs, ys)
+            # More wires, but none at another place.
+            page["lines"] += altium_wires(xs[::-1], ys)
+            self.assert_scale(page, 0.5, delta=0.0001)
+
+    def test_wires_off_the_grid_give_no_phase(self):
+        grids = {
+            moved: printed_grid(40, 0.733, start=20.0, step=2, moved=moved)
+            for moved in (7, 9)
+        }
+        self.assert_fit(grids[7], 1.27 * 0.733, 0.65)
+        self.assert_fit(grids[9], 1.27 * 0.733, 0.55)
+        for x_moved, y_moved in ((7, 7), (9, 9), (7, 9), (9, 7)):
+            with self.subTest(x_moved=x_moved, y_moved=y_moved):
+                self.assert_scale(
+                    self.wired(0.733, grids[x_moved], grids[y_moved]), 0.733,
+                    delta=0.0001, phase=x_moved == y_moved == 7,
+                )
+
+    def test_wires_on_the_full_size_grid_contradict_the_border(self):
+        grids = {
+            moved: printed_grid(40, 1.0, start=20.0, moved=moved)
+            for moved in (3, 5)
+        }
+        self.assert_fit(grids[3], 1.27, 0.85)
+        self.assert_fit(grids[5], 1.27, 0.75)
+        self.assert_as_printed(self.wired(0.75, grids[3], grids[3]))
+        for xs, ys in (
+            (grids[5], grids[5]), (grids[3], grids[5]), (grids[5], grids[3]),
+            # Too few to tell.
+            (grids[3][:11], grids[3]),
+        ):
+            self.assert_scale(self.wired(0.75, xs, ys), 0.75, delta=0.0001)
+
+    def test_wires_on_another_grid_do_not_contradict_the_border(self):
+        grid = printed_grid(40, 0.75, start=20.0, pitch=1.0)
+        self.assert_scale(self.wired(0.75, grid, grid), 0.75, delta=0.0001)
+
+    def test_wires_on_both_grids_do_not_contradict_the_border(self):
+        # Drawn on every second line of the grid and printed at half size.
+        grid = printed_grid(40, 0.5, start=20.0, step=2)
+        self.assert_fit(grid, 1.27, 1.0)
+        self.assert_scale(self.wired(0.5, grid, grid), 0.5, delta=0.0001,
+                          phase=True)
+
+    def test_strokes_that_are_wires(self):
+        grid = printed_grid(12, 0.498, start=20.0, step=5)
+        for stroke in ({"color": "#000081"}, {"width": 0.052}):
+            with self.subTest(**stroke):
+                self.assert_scale(self.wired(0.5, grid, grid, **stroke),
+                                  0.498, delta=0.0001, phase=True)
+        with self.subTest("upright"):
+            upright = [
+                altium_line("#000080", y1, x1, y2, x2)
+                for (x1, y1), (x2, y2) in map(
+                    pdf_dump._line_points, altium_wires(grid, grid)
+                )
+            ]
+            self.assert_scale(self.page(altium_border(0.5), lines=upright),
+                              0.498, delta=0.0001, phase=True)
+
+    def test_strokes_that_are_not_wires(self):
+        grid = printed_grid(12, 0.498, start=20.0, step=5)
+        for stroke in (
+            {"dashed": True}, {"closed": True}, {"color": "#0000ff"},
+            {"color": "#000000"}, {"color": None, "fill": "#000080"},
+            {"width": 0.048}, {"width": 0}, {"width": None},
+        ):
+            with self.subTest(**stroke):
+                self.assert_scale(self.wired(0.5, grid, grid, **stroke), 0.5,
+                                  delta=0.0001)
+        page = self.wired(0.5, grid, grid)
+        for stroke in page["lines"]:
+            stroke["y2"] += 1.27 * 0.498
+        with self.subTest("sloped"):
+            self.assert_scale(page, 0.5, delta=0.0001)
+        page = self.wired(0.5, grid, grid)
+        for stroke in page["lines"]:
+            del stroke["width"]
+        with self.subTest("without a width"):
+            self.assert_scale(page, 0.5, delta=0.0001)
+
+    def test_texts_and_strokes_do_not_tell_a_scale(self):
+        for points, length, pitch in ((8, 2.0, 1.0), (5, 1.27, 2.54)):
+            size = round(points * 25.4 / 72, 2)
+            grid = printed_grid(30, 1.0, start=20.0, pitch=pitch)
+            page = self.page(
+                lines=altium_wires(grid, grid) + [
+                    altium_line("#800000", at - length / 2, at,
+                                at + length / 2, at)
+                    for at in grid
+                ],
+                texts=[
+                    altium_text(f"NET{index}", at, at - size, at + 3 * size,
+                                at, "#800000", size=size)
+                    for index, at in enumerate(grid)
+                ],
+            )
+            with self.subTest(points=points):
+                self.assert_as_printed(page)
+
+    def test_only_large_lines_and_rectangles_are_compared(self):
+        boxes, strokes = [], []
+        for index in range(4000):
+            x, y = index % 80 * 3.0, index // 80 * 3.0
+            boxes += drawn_rectangle(x, y, x + 20.0, y + 15.0)[1]
+            strokes += [altium_line("#000000", x, y, x + 40.0, y),
+                        altium_line("#000000", x, y, x, y + 40.0)]
+        page = self.page(altium_border(0.5, drawn=("lines", "lines")),
+                         lines=strokes, rectangles=boxes)
+        border = page["lines"][-8:]
+        self.assertEqual(
+            pdf_dump._large_sides(page),
+            ([side for side in border if side["y1"] == side["y2"]],
+             [side for side in border if side["x1"] == side["x2"]]),
+        )
+        self.assertEqual(len(pdf_dump._large_rectangles(page)), 2)
+        self.assert_scale(page, 0.5)
 
 
 def wire(x1, y1, x2, y2):
