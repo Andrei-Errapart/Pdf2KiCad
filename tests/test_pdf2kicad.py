@@ -6821,6 +6821,440 @@ class AltiumInnerPinTests(unittest.TestCase):
         )
 
 
+class AltiumCrystalTests(unittest.TestCase):
+    """Crystals drawn as a box between two plates that stand off it."""
+
+    WIRE, PIN, ART = "#000080", "#000000", "#0000ff"
+    # At 0.75 the box is too small to be a body by itself.
+    SCALES = [
+        (factor, upright) for factor in (1.0, 0.75)
+        for upright in (False, True)
+    ]
+
+    @staticmethod
+    def _page(strokes, texts, factor=1.0, upright=False, rectangles=()):
+        """A page drawn around (140, 90) and printed at ``factor``.
+
+        Strokes, as (color, x1, y1, x2, y2), and rectangles are drawn
+        lying, and an upright page swaps their axes.  Texts, as (value, x,
+        y) of the left top corner, stay where they are.
+        """
+        def place(x, y):
+            x, y = (y, x) if upright else (x, y)
+            return round((140 + x) * factor, 3), round((90 + y) * factor, 3)
+
+        width = round(0.254 * factor, 3)
+        corners = [(*place(x0, y0), *place(x1, y1))
+                   for x0, y0, x1, y1 in rectangles]
+        return altium_page(
+            lines=[
+                altium_line(color, *place(x1, y1), *place(x2, y2), width)
+                for color, x1, y1, x2, y2 in strokes
+            ],
+            rectangles=[
+                {"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                 "color": "#800000", "fill": None, "width": width}
+                for x0, y0, x1, y1 in corners
+            ],
+            texts=[
+                altium_text(
+                    value,
+                    *(round(edge * factor, 3) for edge in (
+                        140 + x, 90 + y,
+                        140 + x + 1.1 * len(value), 90 + y + 2.28,
+                    )),
+                    "#000080", size=round(2.28 * factor, 2),
+                )
+                for value, x, y in texts
+            ],
+        )
+
+    @classmethod
+    def _box(cls, x0=-1.2, y0=-2.9, x1=1.2, y1=2.9):
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+        return [(cls.ART, *start, *end)
+                for start, end in zip(corners, corners[1:])]
+
+    @classmethod
+    def _plates(cls, lead=0.6, x=2.1):
+        # Two plates, by default 0.9 mm off the sides of the box, each with
+        # a lead to its pin, or with the pin on the plate.
+        strokes = []
+        for side in (-1, 1):
+            strokes += [
+                (cls.PIN, side * 6.0, 0.0, side * (x + lead), 0.0),
+                (cls.ART, side * x, -1.8, side * x, 1.8),
+            ]
+            if lead:
+                strokes.append(
+                    (cls.ART, side * (x + lead), 0.0, side * x, 0.0)
+                )
+        return strokes
+
+    @classmethod
+    def _wires(cls, inner=6.0):
+        return [(cls.WIRE, -20.0, 0.0, -inner, 0.0),
+                (cls.WIRE, inner, 0.0, 20.0, 0.0)]
+
+    @staticmethod
+    def _names(upright):
+        if upright:
+            return [("X41", 3.6, -2.9), ("19.2MHz", 3.6, -0.3)]
+        return [("X41", -1.6, -8.1), ("19.2MHz", -1.6, -5.6)]
+
+    def _check_crystal(self, strokes, factor, upright, rectangles=()):
+        """The page's one part is X41, a pin on each wire, and all art."""
+        page = self._page([*self._wires(), *strokes], self._names(upright),
+                          factor, upright, rectangles)
+        semantic = decode_altium_page(page)
+        (crystal,) = semantic["components"]
+        self.assertEqual(
+            (crystal["reference"], crystal["value"]), ("X41", "19.2MHz")
+        )
+        # The inner ends of the wires, the left or upper one first.
+        left, right = page["lines"][:2]
+        self.assertEqual(
+            [(pin["number"], pin["hot"]["x"], pin["hot"]["y"])
+             for pin in crystal["pins"]],
+            [("1", left["x2"], left["y2"]), ("2", right["x1"], right["y1"])],
+        )
+        self.assertEqual(crystal["line_indexes"],
+                         set(range(2, len(page["lines"]))))
+        self.assertEqual(semantic["semantic_rectangles"],
+                         set(range(len(page["rectangles"]))))
+
+    def test_crystal_has_both_pins_at_any_scale(self):
+        # Pdf2KiCad-9dt: the box came out without pins, or, printed too
+        # small for a body, one plate did with its own pin only.
+        for factor, upright in self.SCALES:
+            with self.subTest(factor=factor, upright=upright):
+                self._check_crystal([*self._plates(), *self._box()],
+                                    factor, upright)
+
+    def test_crystal_with_pins_on_its_plates_has_both(self):
+        for factor, upright in self.SCALES:
+            with self.subTest(factor=factor, upright=upright):
+                self._check_crystal([*self._plates(lead=0), *self._box()],
+                                    factor, upright)
+
+    def test_crystal_with_a_rectangle_for_its_box_has_both_pins(self):
+        for factor, upright in self.SCALES:
+            with self.subTest(factor=factor, upright=upright):
+                self._check_crystal(self._plates(), factor, upright,
+                                    [(-1.2, -2.9, 1.2, 2.9)])
+
+    def test_not_fitted_crystal_has_both_pins(self):
+        for factor, upright in self.SCALES:
+            with self.subTest(factor=factor, upright=upright):
+                self._check_crystal(
+                    [("#bfbfbf", *stroke[1:])
+                     for stroke in (*self._plates(), *self._box())],
+                    factor, upright,
+                )
+
+    def test_crystal_keeps_a_designator_only_a_marker_tells(self):
+        # The designator's prefix names a part at a body only.
+        page = self._page([*self._plates(), *self._box()],
+                          [("QZ41", -2.0, -5.6)])
+        (text,) = page["texts"]
+        page["component_markers"] = [
+            {key: text[key] for key in ("text", "x", "y", "x1", "y1")}
+        ]
+        (crystal,) = decode_altium_page(page)["components"]
+        self.assertEqual(
+            (crystal["reference"], len(crystal["pins"])), ("QZ41", 2)
+        )
+
+    def test_crystal_of_another_program_is_left_as_it_is(self):
+        page = self._page([*self._plates(), *self._box()], [], 0.75)
+        pdf_dump.normalize_altium_page(page)
+        for flavor, pins in (("altium", [2]), ("orcad", [1, 1])):
+            page["flavor"] = flavor
+            clusters = pdf2kicad._geometry_clusters(page, set())
+            self.assertEqual(
+                [len(cluster["pin_lines"]) for cluster in clusters], pins
+            )
+
+    @classmethod
+    def _capacitor(cls, x, pin=2.0):
+        # A lying capacitor around (x, 0), its pins on its plates.
+        strokes = []
+        for side in (-1, 1):
+            strokes += [
+                (cls.PIN, x + side * (0.4 + pin), 0.0, x + side * 0.4, 0.0),
+                (cls.ART, x + side * 0.4, -1.4, x + side * 0.4, 1.4),
+            ]
+        return strokes
+
+    def _parts(self, strokes, texts, factor):
+        """Each part of a lying page by designator, with its pins' ends.
+
+        The hot ends are as drawn, at full size, to 0.1 mm.
+        """
+        parts = {
+            part["reference"]: part
+            for part in decode_altium_page(
+                self._page(strokes, texts, factor)
+            )["components"]
+        }
+        for part in parts.values():
+            part["ends"] = sorted(
+                (round(pin["hot"]["x"] / factor - 140, 1),
+                 round(pin["hot"]["y"] / factor - 90, 1))
+                for pin in part["pins"]
+            )
+        return parts
+
+    def _loaded_crystal(self, factor):
+        # A crystal whose load capacitors are connected to it pin to pin.
+        return self._parts(
+            [(self.WIRE, -6.0, 0.0, -6.0, 9.0),
+             (self.WIRE, 6.0, 0.0, 6.0, 9.0),
+             *self._plates(), *self._box(),
+             *self._capacitor(-8.4), *self._capacitor(8.4)],
+            [*self._names(False), ("C42", -9.6, -4.2), ("C43", 7.4, -4.2)],
+            factor,
+        )
+
+    def test_crystal_between_its_load_capacitors(self):
+        for factor in (1.0, 0.75):
+            with self.subTest(factor=factor):
+                parts = self._loaded_crystal(factor)
+                self.assertEqual(
+                    {name: part["ends"] for name, part in parts.items()},
+                    {"C42": [(-10.8, 0.0), (-6.0, 0.0)],
+                     "X41": [(-6.0, 0.0), (6.0, 0.0)],
+                     "C43": [(6.0, 0.0), (10.8, 0.0)]},
+                )
+
+    def test_crystal_is_no_stock_passive(self):
+        for factor in (1.0, 0.75):
+            with self.subTest(factor=factor):
+                parts = self._loaded_crystal(factor)
+                for part in parts.values():
+                    pdf2kicad._enrich_component(
+                        part, pdf2kicad.coordinate_transform("A4"),
+                        infer_footprints=True, use_kicad_rcl=True,
+                    )
+                self.assertEqual(
+                    {name: (len(part["pins"]), part.get("standard_lib_id"))
+                     for name, part in parts.items()},
+                    {"C42": (2, "Device:C"), "X41": (2, None),
+                     "C43": (2, "Device:C")},
+                )
+
+    def test_capacitors_round_a_box_stay_capacitors(self):
+        # A resistor between two capacitors, with pins of its own or with
+        # the capacitors' pins on its body.
+        names = [("C42", -5.6, -4.2), ("R44", -1.6, -5.4), ("C43", 3.4, -4.2)]
+        pins = [(self.PIN, -2.6, 0.0, -1.2, 0.0),
+                (self.PIN, 1.2, 0.0, 2.6, 0.0)]
+        for factor in (1.0, 0.75):
+            with self.subTest("own pins", factor=factor):
+                parts = self._parts(
+                    [*self._capacitor(-5.0), *self._capacitor(5.0), *pins,
+                     *self._box()],
+                    names, factor,
+                )
+                self.assertEqual(
+                    {name: part["ends"] for name, part in parts.items()},
+                    {"C42": [(-7.4, 0.0), (-2.6, 0.0)],
+                     "R44": [(-2.6, 0.0), (2.6, 0.0)],
+                     "C43": [(2.6, 0.0), (7.4, 0.0)]},
+                )
+            with self.subTest("capacitors' pins", factor=factor):
+                parts = self._parts(
+                    [*self._capacitor(-3.5, pin=1.9),
+                     *self._capacitor(3.5, pin=1.9),
+                     *self._box(-1.2, -0.9, 1.2, 0.9)],
+                    names, factor,
+                )
+                self.assertEqual(
+                    {name: parts[name]["ends"] for name in ("C42", "C43")},
+                    {"C42": [(-5.8, 0.0), (-1.2, 0.0)],
+                     "C43": [(1.2, 0.0), (5.8, 0.0)]},
+                )
+
+    def test_capacitors_beside_a_box_stay_capacitors(self):
+        # Two capacitors stand left and right of a small box.
+        strokes = [
+            (color, y1 + x, x1, y2 + x, x2)
+            for x in (-3.0, 3.0)
+            for color, x1, y1, x2, y2 in self._capacitor(0.0)
+        ]
+        for factor in (1.0, 0.75):
+            with self.subTest(factor=factor):
+                parts = self._parts(
+                    [*strokes, *self._box(-0.9, -0.9, 0.9, 0.9)],
+                    [("C42", -7.9, -1.1), ("C43", 4.6, -1.1)], factor,
+                )
+                self.assertEqual(
+                    {name: part["ends"] for name, part in parts.items()},
+                    {"C42": [(-3.0, -2.4), (-3.0, 2.4)],
+                     "C43": [(3.0, -2.4), (3.0, 2.4)]},
+                )
+
+    def _check_apart(self, strokes, rectangles=(), scales=SCALES):
+        # A part drawn left of a box and one drawn right of it keep to
+        # their own pins.
+        for factor, upright in scales:
+            with self.subTest(factor=factor, upright=upright):
+                page = self._page(
+                    strokes,
+                    [("J61", 2.4, -6.0), ("J62", 2.4, 4.0)] if upright
+                    else [("J61", -6.0, -4.4), ("J62", 3.0, -4.4)],
+                    factor, upright, rectangles,
+                )
+                parts = decode_altium_page(page)["components"]
+                self.assertTrue(parts)
+                for part in parts:
+                    self.assertLessEqual(len(part["pins"]), 1)
+
+    def test_plates_round_a_box_with_a_pin_are_parts_of_their_own(self):
+        pin = (self.PIN, 0.0, 2.9, 0.0, 6.0)
+        strokes = [*self._wires(), *self._plates(), pin]
+        self._check_apart([*strokes, *self._box()])
+        self._check_apart(strokes, [(-1.2, -2.9, 1.2, 2.9)])
+        # A body takes a pin that ends a little short of it.
+        pin = (self.PIN, 0.0, 3.15, 0.0, 6.0)
+        self._check_apart([*strokes[:-1], pin, *self._box()],
+                          scales=self.SCALES[:2])
+
+    def test_plates_off_the_middle_of_a_box_are_parts_of_their_own(self):
+        strokes = [*self._wires(), *self._plates()]
+        self._check_apart([*strokes, *self._box(x0=-0.7, x1=1.7)])
+        self._check_apart([*strokes, *self._box(y0=-2.1, y1=3.7)])
+
+    def test_plates_with_unlike_pins_are_parts_of_their_own(self):
+        wires, (pin, *plates) = self._wires(), self._plates()
+        self._check_apart([
+            (self.WIRE, -20.0, 0.0, -4.5, 0.0), wires[1],
+            (self.PIN, -4.5, *pin[2:]), *plates, *self._box(),
+        ])
+
+    def test_plates_round_a_mark_are_parts_of_their_own(self):
+        corners = [(-1.2, -2.9), (1.2, 0.0), (-1.2, 2.9), (-1.2, -2.9)]
+        self._check_apart([
+            *self._wires(), *self._plates(),
+            *((self.ART, *start, *end)
+              for start, end in zip(corners, corners[1:])),
+        ])
+
+    def test_plates_inside_a_frame_are_parts_of_their_own(self):
+        # The pins run out of the frame, which is too flat for a body.
+        strokes = [*self._wires()]
+        for side in (-1, 1):
+            strokes += [
+                (self.PIN, side * 6.0, 0.0, side * 2.7, 0.0),
+                (self.ART, side * 2.7, 0.0, side * 2.1, 0.0),
+                (self.ART, side * 2.1, -0.6, side * 2.1, 0.6),
+            ]
+        self._check_apart([*strokes, *self._box(-3.2, -0.9, 3.2, 0.9)])
+
+    def test_plates_far_from_a_box_are_parts_of_their_own(self):
+        self._check_apart([*self._wires(), *self._plates(x=3.4),
+                           *self._box()])
+
+    def test_plates_with_pins_towards_a_box_are_parts_of_their_own(self):
+        # One pin, or both, end on the small box between them.
+        for ends in ((-0.7, 0.7), (-3.5, 0.7), (-0.7, 3.5)):
+            strokes = [*self._wires(inner=3.5)]
+            for side, end in zip((-1, 1), ends):
+                strokes += [
+                    (self.PIN, side * 2.1, 0.0, end, 0.0),
+                    (self.ART, side * 2.1, -1.4, side * 2.1, 1.4),
+                ]
+            with self.subTest(ends):
+                self._check_apart(
+                    [*strokes, *self._box(-0.7, -0.9, 0.7, 0.9)]
+                )
+
+    def test_arrow_heads_round_a_box_are_parts_of_their_own(self):
+        for start, end in ((2.7, 2.1), (2.1, 2.7)):
+            strokes = [*self._wires()]
+            for side in (-1, 1):
+                strokes += [
+                    (self.PIN, side * 6.0, 0.0, side * 2.7, 0.0),
+                    (self.ART, side * start, 0.0, side * end, 0.0),
+                    (self.ART, side * 2.1, 0.0, side * 2.9, -0.9),
+                    (self.ART, side * 2.1, 0.0, side * 2.9, 0.9),
+                ]
+            with self.subTest(start=start):
+                self._check_apart([*strokes, *self._box()])
+
+    def test_brackets_round_a_box_are_parts_of_their_own(self):
+        # A pin leaves the end of either stroke instead of its middle.
+        strokes = [*self._wires()]
+        for side in (-1, 1):
+            strokes += [
+                (self.PIN, side * 6.0, 0.0, side * 2.1, 0.0),
+                (self.ART, side * 2.1, 0.0, side * 2.1, 2.6),
+            ]
+        self._check_apart([*strokes, *self._box()])
+
+    def test_battery_is_no_crystal(self):
+        # Long thin and short thick plates in turn, the thick ones drawn as
+        # boxes: no box stands in the middle between the outer plates.
+        strokes = [
+            (self.WIRE, -20.0, 0.0, -4.5, 0.0),
+            (self.WIRE, 4.1, 0.0, 20.0, 0.0),
+            (self.PIN, -4.5, 0.0, -1.5, 0.0),
+            (self.ART, -1.5, -1.8, -1.5, 1.8),
+            *self._box(-0.9, -0.9, -0.5, 0.9),
+            (self.ART, 0.1, -1.8, 0.1, 1.8),
+            *self._box(0.7, -0.9, 1.1, 0.9),
+            (self.PIN, 1.1, 0.0, 4.1, 0.0),
+        ]
+        self._check_apart(strokes)
+
+    def test_four_pin_crystal_in_a_case_keeps_its_pins(self):
+        # The box and the plates are drawn inside the case, whose four pins
+        # end on its outline.
+        for factor, upright in self.SCALES:
+            with self.subTest(factor=factor, upright=upright):
+                page = self._page(
+                    [*(stroke for stroke in self._plates()
+                       if stroke[0] == self.ART),
+                     *self._box(),
+                     *((self.ART, side * 2.7, 0.0, side * 4.2, 0.0)
+                       for side in (-1, 1)),
+                     *self._box(-4.2, -4.2, 4.2, 4.2),
+                     (self.PIN, -7.0, 0.0, -4.2, 0.0),
+                     (self.PIN, 4.2, 0.0, 7.0, 0.0),
+                     (self.PIN, 0.0, -7.0, 0.0, -4.2),
+                     (self.PIN, 0.0, 4.2, 0.0, 7.0)],
+                    [("X41", 5.0, -6.0)], factor, upright,
+                )
+                (crystal,) = decode_altium_page(page)["components"]
+                self.assertEqual(crystal["reference"], "X41")
+                self.assertEqual(len(crystal["pins"]), 4)
+                self.assertEqual(crystal["line_indexes"],
+                                 set(range(len(page["lines"]))))
+
+    def test_ground_pins_of_a_crystal_stay_with_its_box(self):
+        # Two more pins leave the box itself.
+        for factor, upright in self.SCALES:
+            with self.subTest(factor=factor, upright=upright):
+                page = self._page(
+                    [*self._wires(), *self._plates(), *self._box(),
+                     (self.PIN, 0.0, -2.9, 0.0, -6.0),
+                     (self.PIN, 0.0, 2.9, 0.0, 6.0)],
+                    self._names(upright), factor, upright,
+                )
+                ground = {
+                    (page["lines"][index]["x2"], page["lines"][index]["y2"])
+                    for index in (-2, -1)
+                }
+                crystals = [
+                    part for part in decode_altium_page(page)["components"]
+                    if {(pin["hot"]["x"], pin["hot"]["y"])
+                        for pin in part["pins"]} >= ground
+                ]
+                self.assertEqual(
+                    [part["reference"] for part in crystals], ["X41"]
+                )
+
+
 class AltiumDesignatorPairingTests(unittest.TestCase):
     @staticmethod
     def _logo_box(x0, y0, x1, y1):

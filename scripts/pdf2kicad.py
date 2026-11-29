@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -884,10 +885,84 @@ def _leaves_outline(line: dict, cluster: dict) -> bool:
     return False
 
 
+def _is_box(cluster: dict) -> bool:
+    """Whether a body's strokes draw all four sides of its extent."""
+    return pdf_dump._rect_has_body_edges(
+        cluster["bbox"],
+        *pdf_dump._hv_segments(cluster["body_lines"], BODY_COLOR),
+    )
+
+
+def _crystal_plates(
+    page: dict, box: dict, clusters: list[dict]
+) -> tuple[dict, dict] | None:
+    """The two one-pin bodies that form a crystal with the box between them.
+
+    Altium's crystal is a box between two plates that stand off opposite
+    sides of it.  A pin, or a lead to it, leaves the middle of either plate
+    away from the box.  All of it is symmetric, and no other pin reaches
+    it: a box with a pin of its own, or with another part's pin on it, only
+    stands between two other parts.
+    """
+    halves = [
+        cluster
+        for cluster in clusters
+        if _bbox_distance(cluster["bbox"], box) <= BODY_HALF_JOIN_TOL
+    ]
+    for first, second in itertools.combinations(halves, 2):
+        bbox = _bbox_union(first["bbox"], box, second["bbox"])
+        pin_lines = first["pin_lines"] + second["pin_lines"]
+        pins = _pins_from_cluster({"bbox": bbox, "pin_lines": pin_lines})
+        if not _has_symmetric_two_pin_geometry({"pins": pins}):
+            continue
+        along, across = (
+            ("x", "y")
+            if _two_terminal_axis({"pins": pins}) == "horizontal"
+            else ("y", "x")
+        )
+        axis = pins[0]["hot"][across]
+        hots = sorted(pin["hot"][along] for pin in pins)
+        low, high = sorted(
+            (first["bbox"], second["bbox"]),
+            key=lambda half: half[along + "0"],
+        )
+        # Where the plates are: the halves' ends on the side of the box.
+        plates = (low[along + "1"], high[along + "0"])
+        gaps = (box[along + "0"] - plates[0], plates[1] - box[along + "1"])
+        if (
+            min(gaps) <= GEOM_TOL
+            or abs(gaps[0] - gaps[1]) > GEOM_TOL
+            or abs((box[across + "0"] + box[across + "1"]) / 2 - axis)
+            > GEOM_TOL
+            or hots[0] > bbox[along + "0"] - GEOM_TOL
+            or hots[1] < bbox[along + "1"] + GEOM_TOL
+        ):
+            continue
+        if all(
+            any(
+                line.get("color") == BODY_COLOR
+                and abs(line[along + "1"] - plate) <= GEOM_TOL
+                and abs(line[along + "2"] - plate) <= GEOM_TOL
+                and abs((line[across + "1"] + line[across + "2"]) / 2 - axis)
+                <= GEOM_TOL
+                for line in page["lines"]
+            )
+            for plate in plates
+        ) and not any(
+            line.get("color") == PIN_COLOR
+            and all(line is not pin_line for pin_line in pin_lines)
+            and _bboxes_touch(_bbox_for_lines([line]), bbox, GEOM_TOL)
+            for line in page["lines"]
+        ):
+            return first, second
+    return None
+
+
 def _geometry_clusters(
     page: dict,
     excluded_indexes: set[int],
     excluded_curve_indexes: set[int] | None = None,
+    bare_bodies: list[dict] | None = None,
 ) -> list[dict]:
     body_records = [
         (index, line)
@@ -1119,6 +1194,23 @@ def _geometry_clusters(
         clusters[cluster_index]["pin_lines"].append(line)
         assigned_pin_indexes.add(index)
 
+    # What may be the box of a crystal: bodies found to have no pins, boxes
+    # drawn too small for a body, and rectangles.
+    boxes = []
+    if page.get("flavor") == "altium":
+        boxes = [
+            *(bare_bodies or []),
+            *(
+                cluster
+                for cluster in clusters
+                if not cluster["pin_lines"] and _is_box(cluster)
+            ),
+            *(
+                {"bbox": _bbox_for_rectangle(rectangle)}
+                for rectangle in page.get("rectangles", [])
+                if rectangle.get("color") == BODY_COLOR
+            ),
+        ]
     clusters = [cluster for cluster in clusters if cluster["pin_lines"]]
 
     # Capacitor plates and the two disconnected colored halves of filled
@@ -1165,6 +1257,18 @@ def _geometry_clusters(
                 break
             if changed:
                 break
+
+    # A crystal's plates are kept apart by the box between them.
+    for box in boxes:
+        plates = _crystal_plates(page, box["bbox"], clusters)
+        if plates is None:
+            continue
+        first, second = plates
+        for key in ("entries", "body_lines", "pin_lines"):
+            first[key] = first[key] + second[key]
+        first["bbox"] = _bbox_union(first["bbox"], box["bbox"], second["bbox"])
+        first["box"] = box
+        clusters.remove(second)
 
     # Inductor bodies in Capture PDFs are commonly emitted entirely as
     # segmented Bézier curves.  Recover curve-only bodies with their two pin
@@ -1991,11 +2095,24 @@ def decode_components(page: dict) -> tuple[list[dict], set[tuple], set[int]]:
         page,
         used_line_indexes,
         used_curve_indexes,
+        [component for component in known if not component["pins"]],
     )
+    # The box of a crystal is no part of its own: its designator is free.
+    boxes = {id(cluster["box"]) for cluster in clusters if "box" in cluster}
+    freed_texts = {
+        _text_key(component["reference_text"])
+        for component in known
+        if id(component) in boxes and component.get("reference_text")
+    }
+    used_texts -= freed_texts
+    known = [component for component in known if id(component) not in boxes]
     reference_texts = [
         text
         for text in page["texts"]
-        if pdf_dump.is_reference_text(text, page.get("flavor"))
+        if (
+            pdf_dump.is_reference_text(text, page.get("flavor"))
+            or _text_key(text) in freed_texts
+        )
         and _text_key(text) not in used_texts
         and _text_key(text) not in {
             _text_key(component["reference_text"])

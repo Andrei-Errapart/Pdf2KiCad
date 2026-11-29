@@ -101,8 +101,9 @@ Everything not attributed below is invented:
   header values, never pin names" (U1, U2, U3 and J1), "pdf2kicad:
   take Altium ordering codes, Consolas values and P headers" (P2, P3, R8
   and the passives), "pdf_dump: keep the short pins of Altium sheets
-  printed scaled down" (the passives, C4, D1 and D2) and "pdf2kicad: keep
-  passives connected with --kicad-rcl"; beads
+  printed scaled down" (the passives, C4, D1 and D2), "pdf2kicad: keep
+  passives connected with --kicad-rcl" and "pdf2kicad: keep both pins of
+  crystals drawn in separate pieces" (X1); beads
   Pdf2KiCad-4ic (dual-row header numbering), -gvs, -sxq, -0yo, -xyc,
   -vqz, -506, -9dt and -om9; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts
@@ -119,9 +120,10 @@ Everything not attributed below is invented:
   drawing colors.
 - Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to
   PDF/A", "pdf_dump: recognize Altium PDFs without metadata by their
-  colors", "pdf2kicad: keep passives connected with --kicad-rcl" and
+  colors", "pdf2kicad: keep passives connected with --kicad-rcl",
   "pdf2kicad: take the wire at the baseline of rotated Altium net labels"
-  (IO18 and IO19);
+  (IO18 and IO19) and "pdf2kicad: keep both pins of crystals drawn in
+  separate pieces" (Y1);
   beads Pdf2KiCad-4ba, -0yo, -vqz, -9dt and -9vk; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts
   quoted in `README.md`.
