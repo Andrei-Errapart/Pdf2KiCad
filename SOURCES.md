@@ -124,7 +124,7 @@ Everything not attributed below is invented:
   "pdf2kicad: take the wire at the baseline of rotated Altium net labels"
   (IO18 and IO19) and "pdf2kicad: keep both pins of crystals drawn in
   separate pieces" (Y1);
-  beads Pdf2KiCad-4ba, -0yo, -vqz, -9dt and -9vk; the design document
+  beads Pdf2KiCad-4ba, -0yo, -vqz, -9dt, -9vk and -7o0; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts
   quoted in `README.md`.
 
