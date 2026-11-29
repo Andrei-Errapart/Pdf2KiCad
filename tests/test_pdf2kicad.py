@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Andrei Errapart
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+import argparse
 import copy
 import io
 import json
@@ -10082,6 +10083,544 @@ class AltiumSheetPlacementTests(unittest.TestCase):
         self.assertEqual(page["print_scale"], 0.5124)
         # Without a border the paper is the one nearest to the enlarged page.
         self.assertEqual(page["paper"], "A2")
+
+
+class PrintScaleOptionTests(unittest.TestCase):
+    """The print scale the user gave for the sheets of an Altium PDF."""
+
+    RANGE = "The print scale must be auto or a factor from 0.1 to 1."
+    FLAVOR = ("A print scale can only be given for an Altium PDF; this one "
+              "was read as OrCAD.")
+    # What is given for a print at 0.733 without a border, and its scale.
+    GIVEN = (
+        ((), 1.0), (("--print-scale", "auto"), 1.0),
+        (("--print-scale", "1"), 1.0), (("--print-scale", "0.733"), 0.733),
+        (("--print-scale=0.73",), 0.733),
+    )
+
+    @staticmethod
+    def page(*borders, wires=()):
+        return altium_page(
+            lines=[*wires,
+                   *(side for border in borders for side in border[0])],
+            rectangles=[box for border in borders for box in border[1]],
+        )
+
+    @staticmethod
+    def wires(scale, moved=0):
+        """Wires printed at ``scale``, ``moved`` of their ends off the grid.
+
+        The grid's phase is 0.4 in x and -0.2 in y.
+        """
+        return altium_wires(
+            printed_grid(40, scale, start=20.72, step=2, moved=moved),
+            printed_grid(40, scale, start=20.12, step=2, moved=moved),
+        )
+
+    def assert_scale(self, page, factor, scale, delta=0.0005, border=None,
+                     phase=False):
+        """The page's scale, the border it is told by and if it has a phase.
+
+        ``border`` is one that ``altium_border`` gave, of rectangles.
+        """
+        before = copy.deepcopy(page)
+        printed = pdf_dump.estimate_print_scale(page, factor)
+        self.assertEqual(page, before)
+        self.assertAlmostEqual(printed.scale, scale, delta=delta)
+        self.assertEqual(
+            printed.border,
+            border and tuple(border[1][0][key]
+                             for key in ("x0", "y0", "x1", "y1")),
+        )
+        if phase:
+            self.assertAlmostEqual(printed.phase[0], 0.4, delta=0.01)
+            self.assertAlmostEqual(printed.phase[1], -0.2, delta=0.01)
+        else:
+            self.assertIsNone(printed.phase)
+
+    def assert_scales(self, pages, scale):
+        self.assertTrue(pages)
+        for page in pages:
+            self.assertAlmostEqual(page["print_scale"], scale, delta=0.0005)
+
+    def test_a_factor_of_one_leaves_the_page_as_printed(self):
+        for scale in (0.5, 0.96, 0.995, 1.0):
+            for page in (
+                self.page(altium_border(scale), wires=self.wires(scale)),
+                self.page(altium_border(scale)),
+                self.page(wires=self.wires(scale)),
+            ):
+                for factor in (1, 1.0):
+                    with self.subTest(scale=scale, factor=factor):
+                        self.assertEqual(
+                            pdf_dump.estimate_print_scale(page, factor),
+                            pdf_dump.PrintScale(),
+                        )
+        # Only exactly one does.
+        self.assert_scale(self.page(), 0.999, 0.999, delta=0)
+
+    def test_the_border_gives_the_scale_and_the_wires_the_phase(self):
+        border = altium_border(0.733)
+        for factor in (0.735, 0.733, 0.73):
+            with self.subTest(factor=factor):
+                self.assert_scale(
+                    self.page(border, wires=self.wires(0.733)), factor, 0.733,
+                    border=border, phase=True,
+                )
+                self.assert_scale(self.page(border), factor, 0.733,
+                                  delta=0.0001, border=border)
+
+    def test_a_border_within_one_percent_of_the_factor_counts(self):
+        border = altium_border(0.5)
+        for too_large in (1.009, 0.991):
+            with self.subTest(too_large=too_large):
+                self.assert_scale(self.page(border), 0.5 / too_large, 0.5,
+                                  delta=0.0001, border=border)
+        for too_large in (1.011, 0.989):
+            factor = 0.5 / too_large
+            with self.subTest(too_large=too_large):
+                self.assert_scale(self.page(border), factor, factor, delta=0)
+
+    def test_a_border_of_another_scale_does_not_count(self):
+        border = altium_border(0.5)
+        for page in (self.page(border),
+                     self.page(border, wires=self.wires(0.5))):
+            self.assert_scale(page, 0.733, 0.733, delta=0)
+        # Nor does it keep one that counts from counting.
+        wide, narrow = altium_border(0.733), border
+        for borders in ((wide, narrow), (narrow, wide)):
+            page = self.page(*borders)
+            self.assertEqual(pdf_dump.estimate_print_scale(page),
+                             pdf_dump.PrintScale())
+            self.assert_scale(page, 0.73, 0.733, delta=0.0001, border=wide)
+            self.assert_scale(page, 0.5, 0.5, delta=0.0001, border=narrow)
+
+    def test_a_border_counts_whatever_its_scale(self):
+        for name, style in ALTIUM_SHEETS.items():
+            for scale in (0.1, 0.2, 0.295, 0.305, 0.955, 0.96, 0.99):
+                with self.subTest(name, scale=scale):
+                    border = altium_border(scale, style)
+                    self.assert_scale(self.page(border), scale, scale,
+                                      border=border)
+                    page = self.page(
+                        altium_border(scale, style, drawn=("lines", "lines"))
+                    )
+                    printed = pdf_dump.estimate_print_scale(page, scale)
+                    self.assertAlmostEqual(printed.scale, scale, delta=0.0005)
+                    self.assertIsNotNone(printed.border)
+        border = altium_border(0.96)
+        self.assert_scale(self.page(border, wires=self.wires(0.96)), 0.96,
+                          0.96, border=border, phase=True)
+
+    def test_the_size_filter_keeps_the_smallest_border(self):
+        for factor in (0.1, 0.2, 0.3, 0.99):
+            for drawn in ("rectangle", "lines"):
+                for too_wide in (0.004, -0.004):
+                    page = self.page(altium_border(
+                        factor * 0.991, ALTIUM_SHEETS["A"],
+                        too_wide=too_wide, further_in=0.099,
+                        drawn=(drawn, drawn),
+                    ))
+                    # Lines end short of their corners.
+                    for side in page["lines"]:
+                        key = "x" if side["y1"] == side["y2"] else "y"
+                        low, high = sorted((key + "1", key + "2"),
+                                           key=side.__getitem__)
+                        side[low] += 0.06
+                        side[high] -= 0.06
+                    with self.subTest(factor=factor, drawn=drawn,
+                                      too_wide=too_wide):
+                        printed = pdf_dump.estimate_print_scale(page, factor)
+                        self.assertIsNotNone(printed.border)
+
+    def test_the_size_filter_grows_with_the_factor(self):
+        for factor, shortest in (
+            (None, (68.0, 53.0)), (0.1, (21.533, 16.783)),
+            (0.3, (64.6, 50.35)), (0.9, (193.8, 151.05)),
+        ):
+            width, height = shortest
+            lines = [
+                *(altium_line("#000000", 10.0, 10.0, 10.0 + length, 10.0)
+                  for length in (width - 0.01, width + 0.01)),
+                *(altium_line("#000000", 10.0, 10.0, 10.0, 10.0 + length)
+                  for length in (height - 0.01, height + 0.01)),
+            ]
+            with mock.patch.object(pdf_dump, "_large_sides",
+                                   wraps=pdf_dump._large_sides) as filtered:
+                pdf_dump.estimate_print_scale(altium_page(lines=lines),
+                                              factor)
+            (call,) = filtered.call_args_list
+            with self.subTest(factor=factor):
+                self.assertEqual(
+                    pdf_dump._large_sides(*call.args, **call.kwargs),
+                    (lines[1:2], lines[3:]),
+                )
+
+    def test_wires_refine_the_factor_without_a_border(self):
+        for factor in (0.735, 0.733, 0.73, 0.733 * 1.009, 0.733 * 0.991):
+            with self.subTest(factor=factor):
+                self.assert_scale(self.page(wires=self.wires(0.733)), factor,
+                                  0.733, phase=True)
+        self.assert_scale(self.page(wires=self.wires(0.2)), 0.2, 0.2,
+                          phase=True)
+
+    def test_the_factor_holds_where_no_wires_refine_it(self):
+        for page, factor in (
+            (self.page(), 0.735),
+            # Too few wires, and wires on the grid of another scale.
+            (self.page(wires=self.wires(0.733)[:5]), 0.735),
+            (self.page(wires=self.wires(0.733)), 0.75),
+        ):
+            with self.subTest(factor=factor):
+                self.assert_scale(page, factor, factor, delta=0)
+
+    def test_a_dozen_wire_ends_refine_the_factor(self):
+        xs = printed_grid(12, 0.498, start=20.72, step=5)
+        ys = printed_grid(12, 0.498, start=20.12, step=5)
+        self.assert_scale(self.page(wires=altium_wires(xs, ys)), 0.5, 0.498,
+                          delta=0.0001, phase=True)
+        for fewer_xs, fewer_ys in ((xs[:11], ys), (xs, ys[:11])):
+            self.assert_scale(
+                self.page(wires=altium_wires(fewer_xs, fewer_ys)), 0.5, 0.5,
+                delta=0,
+            )
+
+    def test_wires_off_the_grid_do_not_refine_the_factor(self):
+        # Fits of 0.65 and 0.55.
+        for moved, refine in ((7, True), (9, False)):
+            with self.subTest(moved=moved):
+                self.assert_scale(
+                    self.page(wires=self.wires(0.733, moved)), 0.735,
+                    0.733 if refine else 0.735, delta=0.0002, phase=refine,
+                )
+
+    def test_wires_refine_the_scale_of_the_border(self):
+        # They are 1.8 % off the factor, but less than 1 % off the border.
+        border = altium_border(0.733 * 1.009)
+        self.assert_scale(
+            self.page(border, wires=self.wires(0.733)),
+            0.733 * 1.009 * 1.009, 0.733, delta=0.0001, border=border,
+            phase=True,
+        )
+
+    def test_wires_on_the_full_size_grid_do_not_contradict_the_factor(self):
+        border, wires = altium_border(0.75), self.wires(1.0)
+        page = self.page(border, wires=wires)
+        # Without a factor they contradict the border.
+        self.assertEqual(pdf_dump.estimate_print_scale(page),
+                         pdf_dump.PrintScale())
+        self.assert_scale(page, 0.75, 0.75, delta=0.0001, border=border)
+        self.assert_scale(self.page(wires=wires), 0.75, 0.75, delta=0)
+
+    def test_the_widest_border_near_the_factor_counts(self):
+        # The second two differ by 1.4 %; the third are of two styles.
+        for factor, wide, narrow, scale in (
+            (0.502, altium_border(0.504), altium_border(0.5), 0.504),
+            (0.5, altium_border(0.5035), altium_border(0.4965), 0.5035),
+            (0.5, altium_border(0.497, ALTIUM_SHEETS["A3"]),
+             altium_border(0.503), 0.497),
+        ):
+            for borders in ((wide, narrow), (narrow, wide)):
+                with self.subTest(scale=scale):
+                    self.assert_scale(self.page(*borders), factor, scale,
+                                      delta=0.0001, border=wide)
+
+    def test_several_sheets_on_a_page_have_no_border(self):
+        for middles in (
+            ((75.0, 105.0), (225.0, 105.0)),
+            ((225.0, 105.0), (75.0, 105.0)),
+            ((148.5, 55.0), (148.5, 155.0)),
+            ((148.5, 155.0), (148.5, 55.0)),
+        ):
+            borders = [altium_border(0.5, middle=middle)
+                       for middle in middles]
+            with self.subTest(middles=middles):
+                self.assert_scale(self.page(*borders), 0.503, 0.503, delta=0)
+                # The wires refine the factor as on a page without one.
+                self.assert_scale(
+                    self.page(*borders, wires=self.wires(0.5)), 0.503, 0.5,
+                    delta=0.0001, phase=True,
+                )
+
+    def test_a_sheet_of_another_scale_beside_the_border_is_ignored(self):
+        border = altium_border(0.5, middle=(75.0, 105.0))
+        beside = altium_border(0.45, ALTIUM_SHEETS["A3"],
+                               middle=(255.0, 105.0))
+        page = self.page(border, beside)
+        self.assertEqual(
+            len(pdf_dump._altium_borders(page, (100.0, 80.0))), 2
+        )
+        self.assert_scale(page, 0.5, 0.5, delta=0.0001, border=border)
+        self.assert_scale(page, 0.45, 0.45, delta=0.0001, border=beside)
+
+    def test_auto_or_a_number_is_parsed(self):
+        self.assertIsNone(pdf_dump.parse_print_scale("auto"))
+        for text, factor in (("0.733", 0.733), ("1", 1.0), (".5", 0.5),
+                             ("1.01", 1.01)):
+            with self.subTest(text=text):
+                self.assertEqual(pdf_dump.parse_print_scale(text), factor)
+        for text in ("0,7", "73%", "0.7x", "half", ""):
+            with self.subTest(text=text):
+                with self.assertRaises(argparse.ArgumentTypeError) as caught:
+                    pdf_dump.parse_print_scale(text)
+                self.assertEqual(str(caught.exception), self.RANGE)
+
+    def assert_refused(self, message, pdf, factor, **options):
+        with mock.patch.object(
+            pdf_dump, "dump_page", side_effect=AssertionError("dumped")
+        ):
+            with self.assertRaises(pdf2kicad.ConversionError) as caught:
+                pdf2kicad.convert_pdf_bytes(
+                    pdf, "board.pdf", print_scale=factor, **options
+                )
+        self.assertEqual(str(caught.exception), message)
+
+    def test_a_factor_out_of_range_is_refused(self):
+        altium = synthetic.altium_schematic().pdf
+        orcad = synthetic.orcad_schematic().pdf
+        for factor in (0.099, 1.01, 0, -0.5, 73, math.inf, math.nan):
+            with self.subTest(factor=factor):
+                self.assert_refused(self.RANGE, altium, factor)
+                # The range comes first.
+                self.assert_refused(self.RANGE, orcad, factor)
+
+    def test_a_factor_for_an_orcad_pdf_is_refused(self):
+        altium = synthetic.altium_schematic().pdf
+        orcad = synthetic.orcad_schematic().pdf
+        for factor in (0.733, 0.1, 1):
+            with self.subTest(factor=factor):
+                self.assert_refused(self.FLAVOR, orcad, factor)
+                self.assert_refused(self.FLAVOR, vector_pdf_bytes(), factor)
+                self.assert_refused(self.FLAVOR, altium, factor,
+                                    flavor="orcad")
+
+    def test_a_pdf_that_cannot_be_read_is_refused_first(self):
+        self.assert_refused('"board.pdf" is not a readable PDF.', b"", 73)
+
+    def test_a_factor_is_taken_for_every_pdf_read_as_altium(self):
+        for pdf in (synthetic.altium_schematic().pdf, vector_pdf_bytes()):
+            for factor in (0.1, 0.7, 1):
+                _files, summary = pdf2kicad.convert_pdf_bytes(
+                    pdf, "board.pdf", flavor="altium", print_scale=factor
+                )
+                with self.subTest(factor=factor):
+                    for page in summary["pages"]:
+                        self.assertAlmostEqual(page["print_scale"], factor,
+                                               delta=0.01 * factor)
+
+    def test_no_factor_changes_nothing(self):
+        for pdf in (synthetic.orcad_schematic().pdf,
+                    synthetic.altium_schematic().pdf,
+                    synthetic.altium_print_schematic((0.733, 0.5)).pdf):
+            for flavor in ("auto", "orcad", "altium"):
+                with self.subTest(flavor=flavor):
+                    self.assertEqual(
+                        pdf2kicad.convert_pdf_bytes(
+                            pdf, "board.pdf", flavor=flavor, print_scale=None
+                        ),
+                        pdf2kicad.convert_pdf_bytes(
+                            pdf, "board.pdf", flavor=flavor
+                        ),
+                    )
+
+    def test_a_factor_of_one_converts_as_without_rescaling(self):
+        pdf = synthetic.altium_print_schematic((0.733, 0.5)).pdf
+        automatic = pdf2kicad.convert_pdf_bytes(pdf, "board.pdf")
+        with mock.patch.object(pdf_dump, "estimate_print_scale",
+                               return_value=pdf_dump.PrintScale()):
+            as_printed = pdf2kicad.convert_pdf_bytes(pdf, "board.pdf")
+        self.assertNotEqual(automatic, as_printed)
+        for factor in (1, 1.0):
+            self.assertEqual(
+                pdf2kicad.convert_pdf_bytes(pdf, "board.pdf",
+                                            print_scale=factor),
+                as_printed,
+            )
+
+    def test_a_print_without_a_border_has_the_nets_it_is_drawn_with(self):
+        checks = synthetic_checks.AltiumPrintTests()
+        for scale, factor, paper in ((0.733, 0.73, "A3"),
+                                     (0.5, 0.496, "A2")):
+            checks.schematic = synthetic.altium_print_schematic(
+                scales=(scale, scale), border=False
+            )
+            for rcl in (False, True):
+                with self.subTest(scale=scale, rcl=rcl):
+                    _files, summary, sheets = synthetic_checks.convert(
+                        checks.schematic, print_scale=factor,
+                        use_kicad_rcl=rcl,
+                    )
+                    checks.assert_connectivity(sheets)
+                    for sheet in sheets:
+                        checks.assert_wires_on_the_grid(sheet)
+                    for page in summary["pages"]:
+                        self.assertAlmostEqual(page["print_scale"], scale,
+                                               delta=0.0005)
+                        # That of the enlarged page.
+                        self.assertEqual(page["paper"], paper)
+
+    def test_every_page_is_told_by_its_own_border(self):
+        pdf = synthetic.altium_print_schematic((0.733, 0.5)).pdf
+        for factor, scales, papers in (
+            (0.73, (0.733, 0.73), ("A4", "A3")),
+            (0.5, (0.5, 0.5), ("A2", "A4")),
+        ):
+            _files, summary = pdf2kicad.convert_pdf_bytes(
+                pdf, "board.pdf", print_scale=factor
+            )
+            for page, scale, paper in zip(summary["pages"], scales, papers,
+                                          strict=True):
+                with self.subTest(factor=factor, page=page["page"]):
+                    self.assertAlmostEqual(page["print_scale"], scale,
+                                           delta=0.0005)
+                    self.assertEqual(page["paper"], paper)
+
+    def test_a_factor_can_be_given_with_a_path(self):
+        pdf = synthetic.altium_print_schematic((0.5, 0.5), border=False).pdf
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "board.pdf"
+            path.write_bytes(pdf)
+            converted = pdf2kicad.convert_pdf(path, print_scale=0.5)
+        self.assertEqual(
+            converted,
+            pdf2kicad.convert_pdf_bytes(pdf, "board.pdf", print_scale=0.5),
+        )
+        self.assert_scales(converted[1]["pages"], 0.5)
+
+    @staticmethod
+    def run_main(main, pdf, *arguments):
+        """Run a command on a PDF in an empty directory.
+
+        Returns its status, what it writes to stdout and stderr, and whether
+        it writes files.
+        """
+        stdout, stderr = io.StringIO(), io.StringIO()
+        status = 0
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "board.pdf"
+            path.write_bytes(pdf)
+            argv = ["command", str(path), *arguments]
+            if main is pdf2kicad.main:
+                argv += [str(Path(directory) / "out"), "--summary-json"]
+            with mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(sys, "stdout", stdout), \
+                    mock.patch.object(sys, "stderr", stderr):
+                try:
+                    main()
+                except SystemExit as stopped:
+                    status = stopped.code
+            written = len(list(Path(directory).iterdir())) > 1
+        return status, stdout.getvalue(), stderr.getvalue(), written
+
+    def test_the_converter_takes_the_option(self):
+        pdf = synthetic.altium_print_schematic((0.733, 0.733),
+                                               border=False).pdf
+        for arguments, scale in self.GIVEN:
+            status, stdout, _stderr, written = self.run_main(
+                pdf2kicad.main, pdf, *arguments
+            )
+            with self.subTest(arguments=arguments):
+                self.assertEqual((status, written), (0, True))
+                self.assert_scales(json.loads(stdout)["pages"], scale)
+
+    def test_the_dump_takes_the_option(self):
+        pdf = synthetic.altium_print_schematic((0.733, 0.733),
+                                               border=False).pdf
+        for arguments, scale in self.GIVEN:
+            for others in ((), ("--decode",), ("--page", "2"),
+                           ("--decode", "--page", "2")):
+                status, stdout, _stderr, _written = self.run_main(
+                    pdf_dump.main, pdf, *arguments, *others
+                )
+                with self.subTest(arguments=arguments, others=others):
+                    self.assertEqual(status, 0)
+                    pages = json.loads(stdout)["pages"]
+                    self.assertEqual(len(pages), 1 if "--page" in others
+                                     else 2)
+                    self.assert_scales(pages, scale)
+                    for page in pages:
+                        self.assertAlmostEqual(page["width"], 297 / scale,
+                                               delta=0.3)
+                        self.assertEqual("decoded" in page,
+                                         "--decode" in others)
+
+    def test_a_raw_dump_is_not_rescaled(self):
+        pdf = synthetic.altium_print_schematic((0.733, 0.5)).pdf
+        plain, dumped = (
+            self.run_main(pdf_dump.main, pdf, "--raw", *arguments)
+            for arguments in ((), ("--print-scale", "0.73"))
+        )
+        self.assertEqual((plain[0], dumped[0]), (0, 0))
+        plain, dumped = (json.loads(run[1])["pages"]
+                         for run in (plain, dumped))
+        self.assertEqual(dumped, plain)
+        self.assertNotIn("print_scale", dumped[0])
+
+    def test_commands_refuse_a_factor_that_cannot_be_used(self):
+        altium = synthetic.altium_schematic().pdf
+        orcad = synthetic.orcad_schematic().pdf
+        for pdf, arguments, message in (
+            (altium, ("--print-scale", "0.099"), self.RANGE),
+            (altium, ("--print-scale", "1.01"), self.RANGE),
+            (altium, ("--print-scale", "nan"), self.RANGE),
+            (orcad, ("--print-scale", "1.01"), self.RANGE),
+            (orcad, ("--print-scale", "0.733"), self.FLAVOR),
+            (orcad, ("--print-scale", "1"), self.FLAVOR),
+            (altium, ("--print-scale", "1", "--flavor", "orcad"),
+             self.FLAVOR),
+        ):
+            with self.subTest(arguments=arguments):
+                status, stdout, stderr, written = self.run_main(
+                    pdf2kicad.main, pdf, *arguments
+                )
+                self.assertEqual((status, stdout, written), (1, "", False))
+                self.assertTrue(stderr.endswith(f"\nError: {message}\n"),
+                                stderr)
+            for others in ((), ("--decode",), ("--raw",), ("--page", "1")):
+                with self.subTest(arguments=arguments, others=others):
+                    status, stdout, stderr, _written = self.run_main(
+                        pdf_dump.main, pdf, *arguments, *others
+                    )
+                    self.assertEqual((status, stdout), (2, ""))
+                    self.assertTrue(stderr.endswith(f": error: {message}\n"),
+                                    stderr)
+
+    def test_commands_refuse_what_is_neither_auto_nor_a_number(self):
+        pdf = synthetic.altium_schematic().pdf
+        for main in (pdf2kicad.main, pdf_dump.main):
+            status, stdout, stderr, written = self.run_main(
+                main, pdf, "--print-scale", "0,7"
+            )
+            with self.subTest(module=main.__module__):
+                self.assertEqual((status, stdout, written), (2, "", False))
+                self.assertTrue(
+                    stderr.endswith(
+                        f": error: argument --print-scale: {self.RANGE}\n"
+                    ),
+                    stderr,
+                )
+
+    def test_commands_take_auto_for_an_orcad_pdf(self):
+        pdf = synthetic.orcad_schematic().pdf
+        for main in (pdf2kicad.main, pdf_dump.main):
+            plain, automatic = (
+                self.run_main(main, pdf, *arguments)
+                for arguments in ((), ("--print-scale", "auto"))
+            )
+            with self.subTest(module=main.__module__):
+                self.assertEqual((plain[0], automatic[0]), (0, 0))
+                self.assertEqual(json.loads(automatic[1])["pages"],
+                                 json.loads(plain[1])["pages"])
+
+    def test_help_lists_the_option(self):
+        pdf = synthetic.altium_schematic().pdf
+        for main in (pdf2kicad.main, pdf_dump.main):
+            status, stdout, _stderr, _written = self.run_main(
+                main, pdf, "--help"
+            )
+            with self.subTest(module=main.__module__):
+                self.assertEqual(status, 0)
+                self.assertIn("--print-scale auto|FACTOR", stdout)
 
 
 def wire(x1, y1, x2, y2):

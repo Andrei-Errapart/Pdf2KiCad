@@ -18,6 +18,7 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
 import cmath
 import itertools
 import json
@@ -2292,6 +2293,11 @@ ALTIUM_PRINT_SCALES = (0.3, 0.95)
 # No side of a border printed within that range is shorter: the inner one of
 # the smallest style is 69.3 x 54.1 mm at 0.3, 68.9 x 53.7 with the tolerances.
 ALTIUM_MIN_BORDER_MM = (68.0, 53.0)
+# The scales the user can give, and how far off the one given that of a
+# border may be.
+ALTIUM_GIVEN_SCALES = (0.1, 1.0)
+ALTIUM_GIVEN_TOL = 0.01
+PRINT_SCALE_RULE = "The print scale must be auto or a factor from 0.1 to 1."
 ALTIUM_BORDER_TOL = 0.1
 # Wire ends at fewer places than this on either axis do not show a grid.
 ALTIUM_MIN_GRID_ENDS = 12
@@ -2308,9 +2314,11 @@ class PrintScale:
     phase: tuple[float, float] | None = None
 
 
-def _large_sides(page_data: dict) -> tuple[list[dict], list[dict]]:
+def _large_sides(
+    page_data: dict, smallest: tuple[float, float] = ALTIUM_MIN_BORDER_MM
+) -> tuple[list[dict], list[dict]]:
     """The horizontal and the vertical lines long enough for a border."""
-    min_width, min_height = ALTIUM_MIN_BORDER_MM
+    min_width, min_height = smallest
     lines = [line for line in page_data["lines"] if _is_axis_aligned(line)]
     return (
         [line for line in lines if abs(line["x2"] - line["x1"]) >= min_width],
@@ -2319,12 +2327,12 @@ def _large_sides(page_data: dict) -> tuple[list[dict], list[dict]]:
 
 
 def _large_rectangles(
-    page_data: dict,
+    page_data: dict, smallest: tuple[float, float] = ALTIUM_MIN_BORDER_MM
 ) -> list[tuple[float, float, float, float]]:
     """The rectangles large enough for a border, drawn as one or as four lines
     that meet at their corners.
     """
-    min_width, min_height = ALTIUM_MIN_BORDER_MM
+    min_width, min_height = smallest
     rectangles = []
     for rectangle in page_data["rectangles"]:
         x0, x1 = sorted((rectangle["x0"], rectangle["x1"]))
@@ -2337,7 +2345,7 @@ def _large_rectangles(
 
     # Each row from left to right and each column from top to bottom, once:
     # a side drawn over and over would multiply the rectangles.
-    horizontals, verticals = _large_sides(page_data)
+    horizontals, verticals = _large_sides(page_data, smallest)
     rows = sorted({
         tuple(sorted(points)) for points in map(_line_points, horizontals)
     })
@@ -2361,15 +2369,16 @@ def _large_rectangles(
 
 
 def _altium_borders(
-    page_data: dict,
+    page_data: dict, smallest: tuple[float, float] = ALTIUM_MIN_BORDER_MM
 ) -> list[tuple[float, tuple[float, float, float, float]]]:
     """Scale and outer rectangle of everything drawn like a sheet's border.
 
     Two nested rectangles, the outer one of a sheet style's shape and the
     inner one at the margin inside it, are a border.  No style is taller than
-    wide, so a sheet that lies turned on the page has none.
+    wide, so a sheet that lies turned on the page has none.  Rectangles that
+    are not as large as ``smallest`` are not looked at.
     """
-    rectangles = _large_rectangles(page_data)
+    rectangles = _large_rectangles(page_data, smallest)
     borders = []
     for outer in rectangles:
         x0, y0, x1, y1 = outer
@@ -2388,6 +2397,40 @@ def _altium_borders(
             ):
                 borders.append((scale, outer))
     return borders
+
+
+def _side_by_side(
+    borders: list[tuple[float, tuple[float, float, float, float]]],
+) -> bool:
+    """Whether the borders are those of several sheets.
+
+    One sheet's can be found twice, as fill and outline, but then at nearly
+    the same place.
+    """
+    return any(
+        first[2] <= second[0] or second[2] <= first[0]
+        or first[3] <= second[1] or second[3] <= first[1]
+        for (_, first), (_, second) in itertools.combinations(borders, 2)
+    )
+
+
+def _borders_near(
+    page_data: dict, factor: float
+) -> list[tuple[float, tuple[float, float, float, float]]]:
+    """Scale and outer rectangle of the border of a sheet printed at about
+    ``factor``.  Several sheets on one page have none.
+    """
+    # The size filter, for this scale.  It leaves room for the tolerance and
+    # for those that do not shrink with the sheet.
+    smallest = tuple(
+        0.95 * size * factor / ALTIUM_PRINT_SCALES[0]
+        for size in ALTIUM_MIN_BORDER_MM
+    )
+    borders = [
+        border for border in _altium_borders(page_data, smallest)
+        if abs(border[0] - factor) <= ALTIUM_GIVEN_TOL * factor
+    ]
+    return [] if _side_by_side(borders) else borders
 
 
 def _wire_ends(
@@ -2427,27 +2470,34 @@ def estimate_print_scale(
 
     ``page_data`` is the page as extracted, in millimetres, its colors not
     yet snapped.  Where the scale is not certain it is 1: a wrong one damages
-    the whole sheet.  ``requested``, the scale the user gave, is not used yet.
+    the whole sheet.  ``requested`` is the scale the user gave, if any.  It
+    may be rounded, so a border near it and the wires still refine it, but
+    nothing contradicts it.
     """
-    lowest, highest = ALTIUM_PRINT_SCALES
-    borders = [
-        border for border in _altium_borders(page_data) if border[0] >= lowest
-    ]
-    scales = [scale for scale, _outer in borders]
-    if (
-        not borders
-        or max(scales) > highest
-        # One sheet's border can be found twice, as fill and outline, but
-        # then at nearly the same scale and place.
-        or max(scales) > 1.01 * min(scales)
-        or any(
-            first[2] <= second[0] or second[2] <= first[0]
-            or first[3] <= second[1] or second[3] <= first[1]
-            for (_, first), (_, second) in itertools.combinations(borders, 2)
-        )
-    ):
+    if requested == 1:
         return PrintScale()
-    scale, outer = max(borders, key=lambda border: border[1][2] - border[1][0])
+    if requested is not None:
+        borders = _borders_near(page_data, requested)
+    else:
+        lowest, highest = ALTIUM_PRINT_SCALES
+        borders = [
+            border for border in _altium_borders(page_data)
+            if border[0] >= lowest
+        ]
+        scales = [scale for scale, _outer in borders]
+        if (
+            not borders
+            or max(scales) > highest
+            # One sheet's border can be found twice, as fill and outline, but
+            # then at nearly the same scale.
+            or max(scales) > 1.01 * min(scales)
+            or _side_by_side(borders)
+        ):
+            return PrintScale()
+    scale, outer = max(
+        borders, key=lambda border: border[1][2] - border[1][0],
+        default=(requested, None),
+    )
 
     ends = _wire_ends(page_data, scale)
     if min(map(len, ends)) < ALTIUM_MIN_GRID_ENDS:
@@ -2456,7 +2506,7 @@ def estimate_print_scale(
     def fit(pitch):
         return min(abs(_grid_mean(values, pitch)) for values in ends)
 
-    # Within 1 % of the border's scale, the one whose grid the ends fit best.
+    # Within 1 % of this scale, the one whose grid the ends fit best.
     refined = max(
         (scale * (1 + step / 10000) for step in range(-100, 101)),
         key=lambda candidate: fit(ALTIUM_GRID_MM * candidate),
@@ -2469,10 +2519,33 @@ def estimate_print_scale(
             for values in ends
         )
         return PrintScale(refined, outer, (x_phase, y_phase))
-    if fit(ALTIUM_GRID_MM) >= 0.8:
+    if requested is None and fit(ALTIUM_GRID_MM) >= 0.8:
         # The wires lie on the full-size grid and contradict the border.
         return PrintScale()
     return PrintScale(scale, outer)
+
+
+def parse_print_scale(text: str) -> float | None:
+    """The value of ``--print-scale``: a number, or None for auto."""
+    if text == "auto":
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(PRINT_SCALE_RULE) from None
+
+
+def print_scale_refusal(print_scale: float | None, flavor: str) -> str | None:
+    """Why the scale the user gave cannot be used, or None if it can."""
+    if print_scale is None:
+        return None
+    lowest, highest = ALTIUM_GIVEN_SCALES
+    if not lowest <= print_scale <= highest:
+        return PRINT_SCALE_RULE
+    if flavor != "altium":
+        return ("A print scale can only be given for an Altium PDF; this one "
+                "was read as OrCAD.")
+    return None
 
 
 PAPER_SIZES = {
@@ -3132,7 +3205,6 @@ def dump_page(
 
 
 def main():
-    import argparse
     parser = argparse.ArgumentParser(
         description="Dump vector lines, curves, rectangles, and text from a PDF as JSON.")
     parser.add_argument("pdf", help="Input PDF file")
@@ -3148,6 +3220,13 @@ def main():
                         default="auto",
                         help="Source EDA tool; auto reads the PDF metadata, "
                              "then the drawing colors")
+    parser.add_argument("--print-scale", type=parse_print_scale,
+                        default=None, metavar="auto|FACTOR",
+                        help="Scale at which the sheets of an Altium PDF were "
+                             "printed, from 0.1 to 1, to enlarge them to full "
+                             "size; auto tells it from each sheet's border, "
+                             "1 leaves them as printed, and so does --raw, "
+                             "whatever is given (default: auto)")
     args = parser.parse_args()
     if args.decode and args.raw:
         parser.error("--decode uses millimeter heuristics; omit --raw")
@@ -3164,6 +3243,9 @@ def main():
         detect_flavor(doc.metadata, read_drawings())
         if args.flavor == "auto" else args.flavor
     )
+    refusal = print_scale_refusal(args.print_scale, flavor)
+    if refusal:
+        parser.error(refusal)
 
     if args.page is not None:
         if args.page < 1 or args.page > len(doc):
@@ -3179,7 +3261,8 @@ def main():
                 {
                     "page": args.page,
                     **dump_page(page, args.raw, args.decode, flavor,
-                                page_drawings.pop(args.page - 1, None)),
+                                page_drawings.pop(args.page - 1, None),
+                                args.print_scale),
                 },
             ],
         }
@@ -3189,7 +3272,8 @@ def main():
             pages.append({
                 "page": i + 1,
                 **dump_page(doc[i], args.raw, args.decode, flavor,
-                            page_drawings.pop(i, None)),
+                            page_drawings.pop(i, None),
+                            args.print_scale),
             })
         result = {
             "file": args.pdf,

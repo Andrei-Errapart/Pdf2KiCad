@@ -6035,17 +6035,23 @@ def convert_pdf_bytes(
     infer_footprints: bool = False,
     use_kicad_rcl: bool = False,
     flavor: str = "auto",
+    print_scale: float | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> tuple[dict[str, str], dict]:
     """Convert a PDF held in memory into KiCad project files.
 
     ``name`` is the PDF's file name, from which the project is named.
+    ``print_scale`` is the scale at which the sheets of an Altium PDF were
+    printed, from 0.1 to 1; without it, each page's is estimated.
     ``progress(page, pages)`` is called as the decoding of each page starts.
     Returns the output files by name and the conversion summary.
     """
     doc, page_drawings = _open_pdf(pdf_bytes, name)
     if flavor == "auto":
         flavor = pdf_dump.detect_flavor(doc.metadata, page_drawings)
+    refusal = pdf_dump.print_scale_refusal(print_scale, flavor)
+    if refusal:
+        raise ConversionError(refusal)
     pages = []
     for index in range(len(doc)):
         pages.append(
@@ -6057,6 +6063,7 @@ def convert_pdf_bytes(
                     decode=True,
                     flavor=flavor,
                     drawings=page_drawings[index],
+                    print_scale=print_scale,
                 ),
             }
         )
@@ -6257,6 +6264,15 @@ def main() -> None:
         help="Source EDA tool; auto reads the PDF metadata, then the drawing "
              "colors (default: auto)",
     )
+    parser.add_argument(
+        "--print-scale",
+        type=pdf_dump.parse_print_scale,
+        default=None,
+        metavar="auto|FACTOR",
+        help="Scale at which the sheets of an Altium PDF were printed, from "
+             "0.1 to 1, to enlarge them to full size; auto tells it from each "
+             "sheet's border, 1 leaves them as printed (default: auto)",
+    )
     args = parser.parse_args()
 
     if not args.pdf.is_file():
@@ -6271,6 +6287,7 @@ def main() -> None:
             infer_footprints=args.infer_footprints,
             use_kicad_rcl=args.kicad_rcl,
             flavor=args.flavor,
+            print_scale=args.print_scale,
         )
     except ConversionError as error:
         print(f"Error: {error}", file=sys.stderr)
