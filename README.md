@@ -91,7 +91,10 @@ gray and are recovered with KiCad's native do-not-populate state; because a
 gray pin stub and a gray body edge share colour and width, a stroke counts as
 a pin only when one of its ends hangs free of the rest of the part or, on a
 gray rectangle body, when it stands on an edge and runs square away from it;
-the part's gray pin numbers are read too. Multi-channel designs can print one
+the part's gray pin numbers are read too. A stroke shorter than 1 mm, such as
+a pin on a sheet printed scaled down, counts as a pin only when it joins a
+wire or a power port to a symbol; on such a sheet some net labels, no-connects
+and small symbols are still missed. Multi-channel designs can print one
 logical designator on several pages; duplicates are suffixed (`R13_2`) to keep
 the flat project annotation-unique. A multi-unit part counts first and parts
 with pins come before pinless boxes in that numbering, so an overview block

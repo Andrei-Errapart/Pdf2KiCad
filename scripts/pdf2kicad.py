@@ -4859,9 +4859,9 @@ def _has_symmetric_two_pin_geometry(component: dict) -> bool:
     lengths = [math.hypot(*vector) for vector in vectors]
     if min(lengths) <= 0.01:
         return False
-    if abs(lengths[0] - lengths[1]) > max(lengths) * 0.05:
-        return False
-    return True
+    # Snapping an Altium page can part the lengths of equal pins by a step.
+    tolerance = max(max(lengths) * 0.05, pdf_dump.ALTIUM_SNAP_MM + 0.001)
+    return abs(lengths[0] - lengths[1]) <= tolerance
 
 
 def _symbol_local_point(

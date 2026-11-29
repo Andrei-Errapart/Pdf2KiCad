@@ -1894,6 +1894,13 @@ def _is_solid(line: dict) -> bool:
     return not line.get("dashed")
 
 
+def _is_axis_aligned(line: dict) -> bool:
+    return (
+        abs(line["y2"] - line["y1"]) <= 0.08
+        or abs(line["x2"] - line["x1"]) <= 0.08
+    )
+
+
 def _altium_titleblock_bbox(page_data: dict) -> dict:
     """The bottom-right sheet-template region holding title/date/page texts."""
     width = page_data.get("width") or 0.0
@@ -2146,6 +2153,107 @@ def _gray_pin_stubs(
     return stubs
 
 
+# A black stroke of this length is taken for a pin whatever it touches, a
+# shorter one only if it joins a net to a symbol.
+ALTIUM_MIN_PIN_MM = 1.0
+ALTIUM_MAX_PIN_MM = 8.2
+ALTIUM_MIN_JOINING_PIN_MM = 0.4
+
+
+def _joining_pin_stubs(
+    lines: list[dict], rectangles: list[dict], curves: list[dict]
+) -> set[int]:
+    """The strokes too short for a pin that join a net to a symbol.
+
+    On a sheet printed scaled down pins can be as short as drawn marks, and
+    the scale is not known.  What a short stroke joins tells the two
+    apart: one end of a pin lies on a wire or on an end of a power port's
+    strokes, the other on a symbol.  A cross, a dash, an arrow head, a
+    polarity mark and a lead drawn inside a symbol lack one or the other.
+
+    A not-fitted symbol and its pins are the same gray, so a gray stroke is
+    only looked at for its net here; _gray_pin_stubs() tells whether it
+    hangs off the symbol.
+    """
+    short = [
+        (index, line)
+        for index, line in enumerate(lines)
+        if (
+            line.get("color") in (PIN_NUMBER_COLOR, *ALTIUM_DNP_DRAW_COLORS)
+            and _is_axis_aligned(line)
+            and ALTIUM_MIN_JOINING_PIN_MM
+            <= _line_length(line)
+            < ALTIUM_MIN_PIN_MM
+        )
+    ]
+    if not short:
+        return set()
+
+    wires = [
+        _line_points(line)
+        for line in lines
+        if (
+            line.get("color") == ALTIUM_WIRE_COLOR
+            and not line.get("closed")
+            and _is_solid(line)
+            and float(line.get("width") or 0.0) >= 0.1
+        )
+    ]
+    port_ends = [
+        point
+        for line in lines
+        if (
+            line.get("color")
+            in (ALTIUM_ACCENT_COLOR, ALTIUM_DIMMED_ACCENT_COLOR)
+            and _is_solid(line)
+            and float(line.get("width") or 0.0) >= 0.15
+        )
+        for point in _line_points(line)
+    ]
+    art = [
+        _line_points(line)
+        for line in lines
+        if line.get("color") in (ALTIUM_GRAPHIC_COLOR, BODY_COLOR)
+    ]
+    for curve in curves:
+        if curve.get("color") == ALTIUM_GRAPHIC_COLOR:
+            points = [tuple(point) for point in curve.get("points", [])]
+            art.extend(zip(points, points[1:]))
+    outlines = [
+        rectangle
+        for rectangle in rectangles
+        if rectangle.get("color") == BODY_COLOR
+    ]
+
+    def on_net(point):
+        return any(
+            math.dist(point, end) <= GEOM_TOL for end in port_ends
+        ) or any(
+            _point_segment_distance(point, *wire) <= GEOM_TOL
+            for wire in wires
+        )
+
+    def on_symbol(point):
+        return any(
+            _point_segment_distance(point, *stroke) <= GEOM_TOL
+            for stroke in art
+        ) or any(
+            _dist_point_to_rect_edge(*point, outline) <= GEOM_TOL
+            for outline in outlines
+        )
+
+    stubs = set()
+    for index, line in short:
+        start, end = _line_points(line)
+        gray = line["color"] in ALTIUM_DNP_DRAW_COLORS
+        if any(
+            on_net(hot) and (gray or on_symbol(other))
+            for hot, other in ((start, end), (end, start))
+        ):
+            stubs.add(index)
+    return stubs
+
+
 def normalize_altium_page(page_data: dict) -> None:
     """Recolor Altium drawing conventions into the OrCAD decode language.
 
@@ -2215,14 +2323,13 @@ def normalize_altium_page(page_data: dict) -> None:
             _remember_color(rectangle)
             rectangle["color"] = BODY_COLOR
 
+    joining_pin_stubs = _joining_pin_stubs(lines, rectangles, curves)
+
     for index, line in enumerate(lines):
         color = line.get("color")
         width = float(line.get("width") or 0.0)
         length = _line_length(line)
-        axis_aligned = (
-            abs(line["y2"] - line["y1"]) <= 0.08
-            or abs(line["x2"] - line["x1"]) <= 0.08
-        )
+        axis_aligned = _is_axis_aligned(line)
         if (
             # A closed outline is a drawn box, neither wiring nor pins.
             line.get("closed")
@@ -2239,7 +2346,10 @@ def normalize_altium_page(page_data: dict) -> None:
             color == PIN_NUMBER_COLOR
             and _is_solid(line)
             and 0.15 <= width <= 0.4
-            and 1.0 <= length <= 8.2
+            and (
+                ALTIUM_MIN_PIN_MM <= length <= ALTIUM_MAX_PIN_MM
+                or index in joining_pin_stubs
+            )
         ):
             # Altium pins are axis-aligned; a sloped stroke (a switch lever,
             # a diode arm) is symbol body art that anchors the cluster.
@@ -2257,7 +2367,10 @@ def normalize_altium_page(page_data: dict) -> None:
                 PIN_COLOR
                 if (
                     axis_aligned
-                    and 1.0 <= length <= 8.2
+                    and (
+                        ALTIUM_MIN_PIN_MM <= length <= ALTIUM_MAX_PIN_MM
+                        or index in joining_pin_stubs
+                    )
                     and index in gray_pin_stubs
                 )
                 else BODY_COLOR

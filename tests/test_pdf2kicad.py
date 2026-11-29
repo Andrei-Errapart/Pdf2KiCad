@@ -5508,6 +5508,258 @@ class AltiumNotFittedPartTests(unittest.TestCase):
                 self.assertEqual(colors[2:], [pdf_dump.BODY_COLOR] * 4)
 
 
+class AltiumShortPinTests(unittest.TestCase):
+    """Pin stubs a sheet printed scaled down leaves shorter than 1 mm."""
+
+    GRAY = "#bfbfbf"
+
+    @staticmethod
+    def _resistor(factor, art="#0000ff", pin="#000000", text="#000080"):
+        # A resistor with 1.27 mm pins between two wires, printed at
+        # ``factor`` of the size it is drawn at.
+        corners = [(110.0, 79.2), (113.81, 79.2), (113.81, 80.8),
+                   (110.0, 80.8), (110.0, 79.2)]
+        strokes = [
+            ("#000080", 100.0, 80.0, 108.73, 80.0),
+            ("#000080", 115.08, 80.0, 125.0, 80.0),
+            (pin, 110.0, 80.0, 108.73, 80.0),
+            (pin, 113.81, 80.0, 115.08, 80.0),
+            *((art, *start, *end)
+              for start, end in zip(corners, corners[1:])),
+        ]
+        lines = [
+            altium_line(color, *(round(value * factor, 3) for value in ends),
+                        width=round(0.254 * factor, 3))
+            for color, *ends in strokes
+        ]
+        texts = [
+            altium_text(value, *(round(edge * factor, 3) for edge in box),
+                        text, size=round(2.28 * factor, 2))
+            for value, *box in (("R815", 110.0, 74.0, 114.6, 76.3),
+                                ("6K2", 110.0, 76.5, 113.6, 78.8))
+        ]
+        return altium_page(lines=lines, texts=texts)
+
+    def _check_resistor(self, page):
+        semantic = decode_altium_page(page)
+        (resistor,) = semantic["components"]
+        self.assertEqual(
+            (resistor["reference"], resistor["value"]), ("R815", "6K2")
+        )
+        hots = {(pin["hot"]["x"], pin["hot"]["y"])
+                for pin in resistor["pins"]}
+        wire_ends = {
+            (wire[end]["x"], wire[end]["y"])
+            for wire in semantic["wires"] for end in ("start", "end")
+        }
+        # Each pin meets its own wire, and the part's strokes are all taken.
+        self.assertEqual(len(resistor["pins"]), 2)
+        self.assertEqual(len(hots & wire_ends), 2)
+        self.assertEqual(resistor["line_indexes"], set(range(2, 8)))
+        return resistor
+
+    def test_resistor_keeps_its_pins_at_any_scale(self):
+        # Pdf2KiCad-sxq: at 0.72 the pins are 0.91 mm long, taken for
+        # drawing, and the resistor was its designator alone.
+        for factor in (1.0, 0.72, 0.6):
+            with self.subTest(factor=factor):
+                self._check_resistor(self._resistor(factor))
+
+    def test_not_fitted_resistor_keeps_its_pins_at_any_scale(self):
+        for factor in (1.0, 0.72, 0.6):
+            with self.subTest(factor=factor):
+                resistor = self._check_resistor(
+                    self._resistor(factor, self.GRAY, self.GRAY, self.GRAY)
+                )
+                self.assertTrue(resistor["dnp"])
+
+    def test_capacitor_plates_join_when_snapping_parts_their_pins(self):
+        # Two 0.926 mm pins that the 0.05 mm snap leaves 0.90 and 0.95 mm
+        # long: the plates were not taken for one capacitor.
+        page = altium_page(
+            lines=[
+                altium_line("#000080", 50.0, 30.0, 50.0, 39.137, 0.18),
+                altium_line("#000080", 50.0, 42.426, 50.0, 50.0, 0.18),
+                altium_line("#000000", 50.0, 40.063, 50.0, 39.137, 0.18),
+                altium_line("#000000", 50.0, 41.5, 50.0, 42.426, 0.18),
+                altium_line("#0000ff", 49.0, 40.063, 51.0, 40.063, 0.18),
+                altium_line("#0000ff", 49.0, 41.5, 51.0, 41.5, 0.18),
+            ],
+            texts=[
+                altium_text("C630", 51.5, 39.0, 54.5, 40.7, "#000080",
+                            size=1.7),
+                altium_text("47nF", 51.5, 41.0, 54.5, 42.7, "#000080",
+                            size=1.7),
+            ],
+        )
+        (capacitor,) = decode_altium_page(page)["components"]
+        self.assertEqual(capacitor["reference"], "C630")
+        self.assertEqual(
+            sorted((pin["hot"]["x"], pin["hot"]["y"])
+                   for pin in capacitor["pins"]),
+            [(50.0, 39.15), (50.0, 42.45)],
+        )
+
+    def test_pins_of_unlike_length_are_not_symmetric(self):
+        def symmetric(first, second):
+            return pdf2kicad._has_symmetric_two_pin_geometry({"pins": [
+                {"hot": {"x": 50.0, "y": 40.0 - first},
+                 "other": {"x": 50.0, "y": 40.0}},
+                {"hot": {"x": 50.0, "y": 41.0 + second},
+                 "other": {"x": 50.0, "y": 41.0}},
+            ]})
+
+        self.assertTrue(symmetric(0.9, 0.95))
+        self.assertFalse(symmetric(0.85, 0.95))
+        self.assertTrue(symmetric(5.0, 4.8))
+        self.assertFalse(symmetric(5.0, 4.7))
+
+    @staticmethod
+    def _colors(strokes, extra=()):
+        # The normalized colors of ``strokes``, black unless given as lines,
+        # beside a wire that ends at (40.0, 60.0), 0.8 mm short of a
+        # symbol's blue body.
+        corners = [(40.8, 59.0), (44.0, 59.0), (44.0, 61.0), (40.8, 61.0),
+                   (40.8, 59.0)]
+        lines = [
+            stroke if isinstance(stroke, dict)
+            else altium_line("#000000", *stroke)
+            for stroke in strokes
+        ]
+        page = altium_page(lines=[
+            *lines,
+            altium_line("#000080", 20.0, 60.0, 40.0, 60.0),
+            *(altium_line("#0000ff", *start, *end)
+              for start, end in zip(corners, corners[1:])),
+            *extra,
+        ])
+        pdf_dump.normalize_altium_page(page)
+        return [line["color"] for line in page["lines"][:len(lines)]]
+
+    def test_short_stroke_from_a_net_to_a_symbol_is_a_pin(self):
+        for name, stroke, extra in (
+            ("end of a wire", (40.0, 60.0, 40.8, 60.0), ()),
+            ("drawn the other way", (40.8, 60.0, 40.0, 60.0), ()),
+            ("wire passing by", (42.0, 58.2, 42.0, 59.0),
+             [altium_line("#000080", 35.0, 58.2, 50.0, 58.2)]),
+            ("power port", (44.8, 60.0, 44.0, 60.0),
+             [altium_line("#800000", 44.8, 60.0, 47.3, 60.0)]),
+            ("dimmed power port", (44.8, 60.0, 44.0, 60.0),
+             [altium_line("#d0a2a2", 44.8, 60.0, 47.3, 60.0)]),
+            ("filled body", (51.0, 70.0, 50.1, 70.0),
+             [altium_line("#000080", 45.0, 70.0, 50.1, 70.0),
+              *body_fill_lines(51.0, 68.0, 56.0, 72.0)]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    self._colors([stroke], extra), [pdf_dump.PIN_COLOR]
+                )
+
+    def test_only_a_rectangle_or_circle_of_a_symbol_has_short_pins(self):
+        # The same two strokes and wires at the outline and the circle of a
+        # symbol, and at a frame and a circle drawn on the sheet.
+        for outline, circle, color in (
+            ("#800000", "#0000ff", pdf_dump.PIN_COLOR),
+            ("#000000", "#008000", "#000000"),
+        ):
+            with self.subTest(outline=outline, circle=circle):
+                page = altium_page(
+                    lines=[
+                        altium_line("#000000", 60.0, 30.0, 60.8, 30.0),
+                        altium_line("#000000", 60.0, 50.0, 60.8, 50.0),
+                        altium_line("#000080", 50.0, 30.0, 60.0, 30.0),
+                        altium_line("#000080", 50.0, 50.0, 60.0, 50.0),
+                    ],
+                    rectangles=[{"x0": 60.8, "y0": 28.5, "x1": 64.0,
+                                 "y1": 31.5, "color": outline,
+                                 "fill": None, "width": 0.042}],
+                    curves=circle_curves(61.7, 50.0, 0.9, circle, None,
+                                         0.18),
+                )
+                pdf_dump.normalize_altium_page(page)
+                self.assertEqual(
+                    [line["color"] for line in page["lines"][:2]],
+                    [color] * 2,
+                )
+
+    def test_other_short_black_strokes_are_not_pins(self):
+        stroke = (40.0, 60.0, 40.8, 60.0)
+        for name, strokes, extra in (
+            ("cross on a wire", [(39.55, 60.0, 40.45, 60.0),
+                                 (40.0, 59.55, 40.0, 60.45)], ()),
+            ("dash that ends on a wire", [(30.0, 60.0, 30.0, 60.8)], ()),
+            ("dash across a wire", [(30.0, 59.6, 30.0, 60.4)], ()),
+            ("arrow head", [(40.0, 60.0, 40.8, 59.6),
+                            (40.0, 60.0, 40.8, 60.4)], ()),
+            ("polarity mark", [(39.0, 58.0, 39.8, 58.0),
+                               (39.4, 57.6, 39.4, 58.4)], ()),
+            ("art between strokes of the body", [(42.5, 60.0, 43.3, 60.0)],
+             [altium_line("#0000ff", 42.5, 59.0, 42.5, 61.0),
+              altium_line("#0000ff", 43.3, 59.0, 43.3, 61.0)]),
+            ("mark on the body", [(44.0, 60.0, 44.8, 60.0)], ()),
+            ("lead from a pin to the body", [(44.8, 60.0, 44.0, 60.0)],
+             [altium_line("#000000", 44.8, 60.0, 47.3, 60.0),
+              altium_line("#000080", 47.3, 60.0, 55.0, 60.0)]),
+            ("lead inside a filled body", [(51.0, 70.0, 51.8, 70.0)],
+             [*body_fill_lines(51.0, 68.0, 56.0, 72.0),
+              altium_line("#0000ff", 51.8, 69.0, 51.8, 71.0)]),
+            ("on a hairline outline", [(44.8, 60.0, 44.0, 60.0)],
+             [altium_line("#800000", 44.8, 60.0, 44.8, 64.0, 0.084)]),
+            ("on the bar of a power port", [(44.8, 60.0, 44.0, 60.0)],
+             [altium_line("#800000", 44.8, 58.7, 44.8, 61.3)]),
+            ("far too short", [(40.55, 60.0, 40.8, 60.0)],
+             [altium_line("#000080", 20.0, 60.0, 40.55, 60.0)]),
+            ("dashed", [altium_line("#000000", *stroke, dashed=True)], ()),
+            ("closed", [altium_line("#000000", *stroke, closed=True)], ()),
+            ("hairline", [altium_line("#000000", *stroke, 0.084)], ()),
+            ("heavy", [altium_line("#000000", *stroke, 0.6)], ()),
+            ("on a dashed maroon line", [(44.8, 60.0, 44.0, 60.0)],
+             [altium_line("#800000", 44.8, 60.0, 47.3, 60.0, dashed=True)]),
+            ("on a hairline navy line", [(44.8, 60.0, 44.0, 60.0)],
+             [altium_line("#000080", 44.8, 60.0, 55.0, 60.0, 0.042)]),
+            ("on a dashed navy line", [(44.8, 60.0, 44.0, 60.0)],
+             [altium_line("#000080", 44.8, 60.0, 55.0, 60.0, dashed=True)]),
+            ("on a drawn navy box", [(44.8, 60.0, 44.0, 60.0)],
+             [altium_line("#000080", 44.8, 60.0, 55.0, 60.0, closed=True)]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    self._colors(strokes, extra),
+                    ["#000000"] * len(strokes),
+                )
+
+    def test_other_short_gray_strokes_are_not_pins(self):
+        plate = altium_line(self.GRAY, 44.8, 69.0, 44.8, 71.0)
+        for name, stroke, extra in (
+            ("lead from a pin to a plate", (44.0, 70.0, 44.8, 70.0),
+             [plate, altium_line(self.GRAY, 41.5, 70.0, 44.0, 70.0),
+              altium_line("#000080", 30.0, 70.0, 41.5, 70.0)]),
+            ("mark on a plate", (44.0, 70.0, 44.8, 70.0), [plate]),
+            ("arrow head", (44.0, 70.4, 44.8, 70.0),
+             [plate, altium_line("#000080", 30.0, 70.4, 44.0, 70.4)]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    self._colors([altium_line(self.GRAY, *stroke)], extra),
+                    [pdf_dump.BODY_COLOR],
+                )
+
+    def test_part_among_short_black_art_keeps_its_own_pins(self):
+        # A polarity mark, a cross and the dashes of a box round the part,
+        # all as long as its pins.
+        page = self._resistor(0.72)
+        page["lines"] += [
+            altium_line("#000000", *mark, width=0.183)
+            for mark in (
+                (78.4, 55.4, 79.3, 55.4), (78.85, 54.95, 78.85, 55.85),
+                (74.55, 57.6, 75.45, 57.6), (75.0, 57.15, 75.0, 58.05),
+                (77.0, 55.9, 77.0, 56.8), (77.0, 57.6, 77.0, 58.5),
+                (84.5, 55.9, 84.5, 56.8), (84.5, 57.6, 84.5, 58.5),
+            )
+        ]
+        self._check_resistor(page)
+
+
 class AltiumTestPointTests(unittest.TestCase):
     @staticmethod
     def _page(count):

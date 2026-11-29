@@ -55,8 +55,8 @@ Everything not attributed below is invented:
   Altium parts with a rectangle body" (J3, J4, U4 and U6) and "pdf2kicad:
   take Altium designators off the prefix list" (JB1, LOGO1 and RoHS1);
   beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
-  -0v8, -gvs, -12r, -1ul, -7tl, -9i6 and -xhf; the drawing counts quoted
-  in `README.md`.
+  -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz and -5bh; the drawing
+  counts quoted in `README.md`.
 
 ### TE0725 FPGA module, Trenz Electronic
 
@@ -72,7 +72,7 @@ Everything not attributed below is invented:
   "pdf2kicad: take Altium designators off the prefix list" (JB1 and
   LOGO1); beads Pdf2KiCad-90z and -01x (the not-fitted
   R23/R24 on page 9), -9i6 (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
-  -1ul and -7tl.
+  -1ul, -7tl, -vqz and -5bh.
 
 ### WeAct STM32G474 core board V10, WeAct Studio
 
@@ -84,10 +84,12 @@ Everything not attributed below is invented:
 - Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to
   PDF/A", "pdf_dump: read pin numbers printed inside the body on the
   pin's row" (headers P1, P2 and P3), "pdf2kicad: take rotated Altium
-  header values, never pin names" (U1, U2, U3 and J1) and "pdf2kicad:
+  header values, never pin names" (U1, U2, U3 and J1), "pdf2kicad:
   take Altium ordering codes, Consolas values and P headers" (P2, P3, R8
-  and the passives); beads Pdf2KiCad-4ic (dual-row header numbering),
-  -gvs, -sxq, -0yo and -xyc; the drawing counts quoted in `README.md`.
+  and the passives) and "pdf_dump: keep the short pins of Altium sheets
+  printed scaled down" (the passives, C4, D1 and D2); beads
+  Pdf2KiCad-4ic (dual-row header numbering), -gvs, -sxq, -0yo, -xyc and
+  -vqz; the drawing counts quoted in `README.md`.
 
 ### ESP32-C3 0.42" OLED board, 01Space
 
@@ -100,7 +102,8 @@ Everything not attributed below is invented:
   drawing colors.
 - Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to PDF/A"
   and "pdf_dump: recognize Altium PDFs without metadata by their colors";
-  beads Pdf2KiCad-4ba and -0yo; the drawing counts quoted in `README.md`.
+  beads Pdf2KiCad-4ba, -0yo and -vqz; the drawing counts quoted in
+  `README.md`.
 
 ### ESP32-C3 ABrobot OLED board, zhuhai-esp
 
@@ -119,5 +122,5 @@ Everything not attributed below is invented:
   "pdf2kicad: keep pins that start inside an Altium symbol's outline"
   (D1 and D2) and "pdf2kicad: take Altium designators off the prefix
   list" (USB1 and EPCU1);
-  beads Pdf2KiCad-8k5, -2gk, -9i6, -ehx and -xyc; the drawing counts
-  quoted in `README.md`.
+  beads Pdf2KiCad-8k5, -2gk, -9i6, -ehx, -xyc and -vqz; the drawing
+  counts quoted in `README.md`.
