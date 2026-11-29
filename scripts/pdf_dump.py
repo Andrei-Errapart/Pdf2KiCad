@@ -1839,13 +1839,50 @@ def decode_worksheet(page_data: dict) -> dict | None:
     }
 
 
-def detect_flavor(metadata: dict | None) -> str:
-    """Classify the authoring EDA tool from the PDF document metadata."""
+def _is_orcad_stroke(color: str | None) -> bool:
+    """Whether a stroke color is OrCAD's alone, re-encoders allowed for."""
+    return color is not None and any(
+        all(
+            abs(a - b) <= ALTIUM_PALETTE_TOL
+            for a, b in zip(_hex_rgb(color), _hex_rgb(orcad))
+        )
+        for orcad in (WIRE_COLOR, BODY_COLOR, PIN_COLOR)
+    )
+
+
+def detect_flavor(metadata: dict | None, page_drawings=()) -> str:
+    """Classify the authoring EDA tool of a PDF document.
+
+    The metadata decide where they name one of the tools.  Where they do not
+    (stripped, or written by a printer driver or a converter) the drawings
+    do: ``page_drawings`` yields every page's ``get_drawings()`` result and
+    is read only then.  Altium's are told by three colors on one page, the
+    wires', the body outlines' and the body fill; a wire, body or pin stroke
+    in OrCAD's colors on any page rules Altium out.  OrCAD's bus blue and
+    junction red are Altium colors too (symbol art, no-ERC crosses) and tell
+    nothing.
+    """
     blob = " ".join(
         str((metadata or {}).get(key) or "")
         for key in ("creator", "producer")
-    )
-    return "altium" if "altium" in blob.lower() else "orcad"
+    ).lower()
+    if "altium" in blob:
+        return "altium"
+    if "orcad" in blob or "capture" in blob:
+        return "orcad"
+    flavor = "orcad"
+    for drawings in page_drawings:
+        strokes = {_color_hex(path.get("color")) for path in drawings}
+        fills = {_color_hex(path.get("fill")) for path in drawings}
+        if any(map(_is_orcad_stroke, strokes)):
+            return "orcad"
+        if (
+            {ALTIUM_WIRE_COLOR, ALTIUM_ACCENT_COLOR}
+            <= set(map(_snap_altium_color, strokes))
+            and ALTIUM_BODY_FILL in map(_snap_altium_color, fills)
+        ):
+            flavor = "altium"
+    return flavor
 
 
 def _remember_color(obj: dict, key: str = "color") -> None:
@@ -2693,14 +2730,23 @@ def main():
                         help="Infer symbol bodies, pins, wires, and global labels")
     parser.add_argument("--flavor", choices=["auto", "orcad", "altium"],
                         default="auto",
-                        help="Source EDA tool; auto reads the PDF metadata")
+                        help="Source EDA tool; auto reads the PDF metadata, "
+                             "then the drawing colors")
     args = parser.parse_args()
     if args.decode and args.raw:
         parser.error("--decode uses millimeter heuristics; omit --raw")
 
     doc = fitz.open(args.pdf)
+    page_drawings = {}  # what detection extracted, for the dump to reuse
+
+    def read_drawings():
+        for index in range(len(doc)):
+            page_drawings[index] = doc[index].get_drawings()
+            yield page_drawings[index]
+
     flavor = (
-        detect_flavor(doc.metadata) if args.flavor == "auto" else args.flavor
+        detect_flavor(doc.metadata, read_drawings())
+        if args.flavor == "auto" else args.flavor
     )
 
     if args.page is not None:
@@ -2716,7 +2762,8 @@ def main():
             "pages": [
                 {
                     "page": args.page,
-                    **dump_page(page, args.raw, args.decode, flavor),
+                    **dump_page(page, args.raw, args.decode, flavor,
+                                page_drawings.pop(args.page - 1, None)),
                 },
             ],
         }
@@ -2725,7 +2772,8 @@ def main():
         for i in range(len(doc)):
             pages.append({
                 "page": i + 1,
-                **dump_page(doc[i], args.raw, args.decode, flavor),
+                **dump_page(doc[i], args.raw, args.decode, flavor,
+                            page_drawings.pop(i, None)),
             })
         result = {
             "file": args.pdf,

@@ -3694,6 +3694,133 @@ class AltiumFlavorTests(unittest.TestCase):
         self.assertEqual(pdf2kicad.detect_paper([page], "auto"), "A4")
 
 
+def drawing(color=None, fill=None):
+    # What flavor detection reads of a get_drawings() path.
+    def rgb(value):
+        return value and tuple(
+            int(value[index:index + 2], 16) / 255 for index in (1, 3, 5)
+        )
+
+    return {"color": rgb(color), "fill": rgb(fill), "items": []}
+
+
+def altium_drawings():
+    # A wire, a symbol body with its outline, and a pin.
+    return [
+        drawing("#000080"),
+        drawing(fill="#ffffb0"),
+        drawing("#800000"),
+        drawing("#000000"),
+    ]
+
+
+class FlavorDetectionTests(unittest.TestCase):
+    def test_altium_palette_decides_without_metadata(self):
+        for metadata in (None, {}, {"creator": "", "producer": None}):
+            with self.subTest(metadata=metadata):
+                self.assertEqual(
+                    pdf_dump.detect_flavor(metadata, [altium_drawings()]),
+                    "altium",
+                )
+
+    def test_palette_decides_where_the_metadata_names_neither_tool(self):
+        self.assertEqual(
+            pdf_dump.detect_flavor(
+                {"creator": "", "producer": "Example Print Driver 1.0"},
+                [altium_drawings()],
+            ),
+            "altium",
+        )
+
+    def test_metadata_naming_a_tool_is_decisive(self):
+        def unread():
+            raise AssertionError("the drawings were read")
+            yield
+
+        for tool, flavor in (
+            ("Altium Designer", "altium"),
+            ("OrCAD Capture", "orcad"),
+            ("ORCAD", "orcad"),
+            ("Capture CIS", "orcad"),
+        ):
+            for key in ("creator", "producer"):
+                with self.subTest(tool=tool, key=key):
+                    self.assertEqual(
+                        pdf_dump.detect_flavor({key: tool}, unread()), flavor
+                    )
+
+    def test_pages_without_the_palette_are_passed_over(self):
+        cover = [drawing("#000000"), drawing(fill="#ffffff")]
+        self.assertEqual(
+            pdf_dump.detect_flavor({}, [cover, [], altium_drawings(), cover]),
+            "altium",
+        )
+
+    def test_reencoded_altium_palette_is_recognized(self):
+        page = [
+            drawing("#000081"),
+            drawing(fill="#ffffaf"),
+            drawing("#820101"),
+        ]
+        self.assertEqual(pdf_dump.detect_flavor({}, [page]), "altium")
+
+    def test_every_altium_sign_is_required_on_one_page(self):
+        for missing in ("#000080", "#ffffb0", "#800000"):
+            others = [
+                path for path in altium_drawings()
+                if drawing(missing)["color"]
+                not in (path["color"], path["fill"])
+            ]
+            self.assertEqual(len(others), 3)
+            with self.subTest(missing=missing):
+                self.assertEqual(
+                    pdf_dump.detect_flavor({}, [others]), "orcad"
+                )
+                self.assertEqual(
+                    pdf_dump.detect_flavor(
+                        {}, [others, [drawing(missing, missing)]]
+                    ),
+                    "orcad",
+                )
+
+    def test_altium_signs_are_a_stroked_wire_and_a_filled_body(self):
+        for page in (
+            [drawing(fill="#000080"), drawing(fill="#ffffb0"),
+             drawing("#800000")],
+            [drawing("#000080"), drawing("#ffffb0"), drawing("#800000")],
+            [drawing("#000080"), drawing(fill="#ffffb0"),
+             drawing(fill="#800000")],
+        ):
+            self.assertEqual(pdf_dump.detect_flavor({}, [page]), "orcad")
+
+    def test_an_orcad_stroke_anywhere_rules_altium_out(self):
+        for color in (
+            pdf_dump.WIRE_COLOR, pdf_dump.BODY_COLOR, pdf_dump.PIN_COLOR,
+            "#4301fe",
+        ):
+            with self.subTest(color=color):
+                stroke = drawing(color)
+                for pages in (
+                    [altium_drawings() + [stroke]],
+                    [[stroke], altium_drawings()],
+                    [altium_drawings(), [stroke]],
+                ):
+                    self.assertEqual(
+                        pdf_dump.detect_flavor({}, pages), "orcad"
+                    )
+
+    def test_colors_both_tools_use_rule_nothing_out(self):
+        shared = [
+            drawing(color)
+            for color in (pdf2kicad.BUS_COLOR, pdf2kicad.JUNCTION_COLOR)
+        ]
+        self.assertEqual(
+            pdf_dump.detect_flavor({}, [altium_drawings() + shared]),
+            "altium",
+        )
+        self.assertEqual(pdf_dump.detect_flavor({}, [shared]), "orcad")
+
+
 def altium_fill_quad(x0, y0, x1, y1):
     # The body fill as llPDFLib emits it: four zero-width, colourless
     # edges of one filled path.

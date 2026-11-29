@@ -5647,7 +5647,7 @@ def convert_pdf_bytes(
     """
     doc, page_drawings = _open_pdf(pdf_bytes, name)
     if flavor == "auto":
-        flavor = pdf_dump.detect_flavor(doc.metadata)
+        flavor = pdf_dump.detect_flavor(doc.metadata, page_drawings)
     pages = []
     for index in range(len(doc)):
         pages.append(
@@ -5851,7 +5851,8 @@ def main() -> None:
         "--flavor",
         choices=["auto", "orcad", "altium"],
         default="auto",
-        help="Source EDA tool; auto reads the PDF metadata (default: auto)",
+        help="Source EDA tool; auto reads the PDF metadata, then the drawing "
+             "colors (default: auto)",
     )
     args = parser.parse_args()
 

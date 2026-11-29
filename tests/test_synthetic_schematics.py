@@ -15,19 +15,27 @@ needed.
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import math
 import re
 import sys
+import tempfile
 import unittest
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest import mock
+
+import fitz  # PyMuPDF
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "scripts"))
 sys.path.insert(0, str(TESTS))
 
 import pdf2kicad  # noqa: E402
+import pdf_dump  # noqa: E402
 import synthetic_schematics as synthetic  # noqa: E402
 
 # Hundredths of a millimetre: the converter writes coordinates to 0.01 mm.
@@ -541,6 +549,160 @@ class SyntheticAltiumSchematicTests(
             self.assertEqual(
                 page["worksheet"]["page_name"], expected.fields["title"]
             )
+
+
+def rewrite(schematic, *, cover=False, append=None, **metadata) -> bytes:
+    """The schematic's PDF with other metadata and, if asked, more pages."""
+    document = fitz.open(stream=schematic.pdf, filetype="pdf")
+    if cover:
+        page = document.new_page(0, width=842, height=595)
+        page.draw_rect((30, 30, 812, 565), color=(0, 0, 0))
+        page.insert_text((300, 280), "Synthetic Board", fontsize=24)
+    if append is not None:
+        document.insert_pdf(fitz.open(stream=append.pdf, filetype="pdf"))
+    document.set_metadata({})  # what is not given would be kept
+    document.set_metadata(metadata)
+    return document.tobytes(no_new_id=True)
+
+
+class FlavorDetectionTests(unittest.TestCase):
+    """What automatic detection makes of PDFs whose metadata is gone."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.orcad = synthetic.orcad_schematic()
+        cls.altium = synthetic.altium_schematic()
+
+    def assert_detected(self, pdf, flavor):
+        """Detected as ``flavor``, with the output of the forced option."""
+        detected = pdf2kicad.convert_pdf_bytes(pdf, "board.pdf")
+        self.assertEqual(detected[1]["flavor"], flavor)
+        for forced in ("orcad", "altium"):
+            converted = pdf2kicad.convert_pdf_bytes(
+                pdf, "board.pdf", flavor=forced
+            )
+            self.assertEqual(converted[1]["flavor"], forced)
+            if forced == flavor:
+                self.assertEqual(detected, converted)
+        return detected[1]
+
+    def test_rewriting_leaves_the_given_metadata_only(self):
+        document = fitz.open(
+            stream=rewrite(self.altium, producer="Example Print Driver 1.0"),
+            filetype="pdf",
+        )
+        self.assertEqual(
+            {key: value for key, value in document.metadata.items()
+             if value and key != "format"},
+            {"producer": "Example Print Driver 1.0"},
+        )
+
+    def test_altium_without_metadata(self):
+        summary = self.assert_detected(rewrite(self.altium), "altium")
+        self.assertEqual(
+            [page["components"] for page in summary["pages"]], [4, 2]
+        )
+
+    def test_altium_behind_a_cover_page(self):
+        summary = self.assert_detected(
+            rewrite(self.altium, cover=True), "altium"
+        )
+        self.assertEqual(
+            [page["components"] for page in summary["pages"]], [0, 4, 2]
+        )
+
+    def test_altium_printed_through_a_driver(self):
+        self.assert_detected(
+            rewrite(self.altium, producer="Example Print Driver 1.0"),
+            "altium",
+        )
+
+    def test_orcad_without_metadata(self):
+        for cover in (False, True):
+            self.assert_detected(rewrite(self.orcad, cover=cover), "orcad")
+
+    def test_orcad_printed_through_a_driver(self):
+        self.assert_detected(
+            rewrite(self.orcad, producer="Example Print Driver 1.0"),
+            "orcad",
+        )
+
+    def test_mixed_document_without_metadata_stays_orcad(self):
+        for first, second in (
+            (self.altium, self.orcad), (self.orcad, self.altium)
+        ):
+            self.assert_detected(rewrite(first, append=second), "orcad")
+
+    def test_metadata_naming_a_tool_decides(self):
+        self.assert_detected(self.altium.pdf, "altium")
+        self.assert_detected(self.orcad.pdf, "orcad")
+        self.assert_detected(
+            rewrite(self.altium, creator="OrCAD Capture"), "orcad"
+        )
+        self.assert_detected(
+            rewrite(self.orcad, creator="Altium Designer"), "altium"
+        )
+
+    def test_pdf_that_is_no_schematic_keeps_the_default(self):
+        document = fitz.open()
+        page = document.new_page(width=842, height=595)
+        # A chart in office-palette navy, maroon and light yellow.
+        for x, color in ((100, (0, 0, 0.502)), (200, (0.502, 0, 0))):
+            page.draw_line((x, 500), (x, 200), color=color)
+        page.draw_rect((400, 100, 500, 150), fill=(1, 1, 0.5))
+        self.assert_detected(document.tobytes(), "orcad")
+
+    def test_pages_are_extracted_once(self):
+        pdf = rewrite(self.altium, cover=True)
+        with mock.patch.object(
+            fitz.Page, "get_drawings", autospec=True,
+            side_effect=fitz.Page.get_drawings,
+        ) as extracted:
+            pdf2kicad.convert_pdf_bytes(pdf, "board.pdf")
+        self.assertEqual(extracted.call_count, 3)
+
+    def dump(self, pdf, *flags):
+        """The page flavors pdf_dump prints and the pages it extracted."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "board.pdf"
+            path.write_bytes(pdf)
+            stdout = io.StringIO()
+            with mock.patch.object(
+                fitz.Page, "get_drawings", autospec=True,
+                side_effect=fitz.Page.get_drawings,
+            ) as extracted, mock.patch.object(
+                sys, "argv", ["pdf_dump", str(path), *flags]
+            ), contextlib.redirect_stdout(stdout):
+                pdf_dump.main()
+        pages = json.loads(stdout.getvalue())["pages"]
+        return (
+            [page.get("flavor", "orcad") for page in pages],
+            extracted.call_count,
+        )
+
+    def test_pdf_dump_gives_the_same_answer(self):
+        altium = rewrite(self.altium, cover=True)
+        orcad = rewrite(self.orcad, cover=True)
+        for pdf, flavor in ((altium, "altium"), (orcad, "orcad")):
+            for flags, pages in (([], 3), (["--page", "1"], 1),
+                                 (["--page", "3"], 1)):
+                with self.subTest(flavor=flavor, flags=flags):
+                    flavors, extractions = self.dump(pdf, *flags)
+                    self.assertEqual(flavors, [flavor] * pages)
+                    self.assertLessEqual(extractions, 3)
+        self.assertEqual(
+            self.dump(altium, "--flavor", "orcad"), (["orcad"] * 3, 3)
+        )
+
+    def test_pdf_dump_reads_one_page_where_detection_needs_no_drawings(self):
+        self.assertEqual(
+            self.dump(self.altium.pdf, "--page", "2"), (["altium"], 1)
+        )
+        self.assertEqual(
+            self.dump(rewrite(self.altium), "--page", "2",
+                      "--flavor", "altium"),
+            (["altium"], 1),
+        )
 
 
 if __name__ == "__main__":

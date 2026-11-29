@@ -96,9 +96,10 @@ Everything not attributed below is invented:
   <https://github.com/01Space/ESP32-C3-0.42LCD/blob/main/Schematic/ESP32-C3-0.42OED%20Schematic.pdf>,
   git blob `dffa791bb873d0c6420986f44ecd2ff5ae1327ae`, SHA-256
   `7be47a67c62b214e4954681fcfc195ad275532ba8e831e67387c4b3c17de1203`.
-- The file has no producer metadata, so it is converted with
-  `--flavor altium`; read automatically, nothing is recovered from it.
-- Used in: the commit "pdf2kicad: recover Altium PDFs re-encoded to PDF/A";
+- The file has no producer metadata; it is recognized as Altium by its
+  drawing colors.
+- Used in: the commits "pdf2kicad: recover Altium PDFs re-encoded to PDF/A"
+  and "pdf_dump: recognize Altium PDFs without metadata by their colors";
   beads Pdf2KiCad-4ba and -0yo; the drawing counts quoted in `README.md`.
 
 ### ESP32-C3 ABrobot OLED board, zhuhai-esp

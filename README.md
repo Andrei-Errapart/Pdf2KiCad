@@ -52,50 +52,54 @@ emitted as standalone graphics.
 ## Altium Designer PDFs
 
 Altium PDFs (llPDFLib producer) use a different drawing language, detected
-automatically from the PDF metadata or forced with `--flavor altium`.
-Normalization maps the Altium conventions onto the OrCAD decode pipeline: navy
-wires, black axis-aligned pin strokes, pale-yellow body fills, blue symbol art
-(also where a body is one closed four-line path), navy or blue-gray junction
-dots, red no-ERC crosses, and maroon net labels and power-port glyphs (bar,
-circle, and earth styles). Colors a PDF/A re-encoder has moved a few steps off
-this palette (for example `#000080` to `#000081`) are snapped back onto it.
-Fully transparent marker text is dropped, coalesced designator/value spans are
-split (`R5 0R`, `TP3TP4`, and a parameter printed above the designator and
-fused to it, `1%R12` or `10K1%R34`), and coordinates are snapped to a 0.05 mm
-grid to absorb the generator's float noise; coordinates within 0.02 mm of each
-other snap to the same grid point. Designators follow the Altium prefix list,
-which adds relays (`K1A`), board-to-board connectors (`JM1`), jumpers,
-mounting holes, lamps, resistor networks and Zener diodes to the Capture list;
-a text that Altium's invisible per-component marker names may name a box body
-whatever its prefix, `USB1` may at a body only, and a text that numbers a pin
-never is a designator; a passive's value is never one of its printed
-tolerance, voltage, current or package parameters. A net label attaches to the
-wire under its baseline. Power ports drawn edge to edge, such as GND bars on
-adjacent pins, each become their own port, and port names are shared out
-nearest first; a text whose baseline lies on a wire is a net label rather than
-a port name, unless it sits where Altium prints the name, centred on the
-port's stem just past the end of its glyph; two port names printed as one span
-(`GNDGND`) are split again. A wire that hops over another with a small arc is
-rejoined, whether it runs horizontally or vertically. Because such projects
-use flat net-identifier scope, every net label becomes a KiCad global label,
-and so does every Altium port: the filled arrow or box drawn in the accent
-colour with its name inside becomes a global label at the side a wire or pin
-ends on. Titles, page numbers, and sheet names are read from the
-sheet-template title block; the template itself stays residual graphics.
-Not-fitted variant parts print dimmed gray and are recovered with KiCad's
-native do-not-populate state; because a gray pin stub and a gray body edge
-share colour and width, a stroke counts as a pin only when one of its ends
-hangs free of the rest of the part or, on a gray rectangle body, when it
-stands on an edge and runs square away from it; the part's gray pin numbers
-are read too. Multi-channel designs can print one logical designator on
-several pages; duplicates are suffixed (`R13_2`) to keep the flat project
-annotation-unique. A multi-unit part counts first and parts with pins come
-before pinless boxes in that numbering, so an overview block does not take a
-part's designator. Circles that only touch, such as test points stacked on a
-2.54 mm pitch, stay separate symbols, and an output pin drawn behind an
-inversion bubble on a slanted edge is kept, as are pins that start inside a
-symbol's outline, such as a diode's. Buses and bus entries are not yet
-recovered; per-object color overrides fall back to residual graphics.
+automatically or forced with `--flavor altium`. Detection goes by the PDF
+metadata. Where they name neither Altium nor OrCAD or Capture, because they
+were stripped or written by a printer driver, it goes by the drawing colors: a
+page with navy wires, maroon outlines and pale-yellow body fills makes the
+document Altium, unless some page has a stroke in OrCAD's wire, body or pin
+color. Normalization maps the Altium conventions onto the OrCAD decode
+pipeline: navy wires, black axis-aligned pin strokes, pale-yellow body fills,
+blue symbol art (also where a body is one closed four-line path), navy or
+blue-gray junction dots, red no-ERC crosses, and maroon net labels and
+power-port glyphs (bar, circle, and earth styles). Colors a PDF/A re-encoder
+has moved a few steps off this palette (for example `#000080` to `#000081`)
+are snapped back onto it. Fully transparent marker text is dropped, coalesced
+designator/value spans are split (`R5 0R`, `TP3TP4`, and a parameter printed
+above the designator and fused to it, `1%R12` or `10K1%R34`), and coordinates
+are snapped to a 0.05 mm grid to absorb the generator's float noise;
+coordinates within 0.02 mm of each other snap to the same grid point.
+Designators follow the Altium prefix list, which adds relays (`K1A`),
+board-to-board connectors (`JM1`), jumpers, mounting holes, lamps, resistor
+networks and Zener diodes to the Capture list; a text that Altium's invisible
+per-component marker names may name a box body whatever its prefix, `USB1` may
+at a body only, and a text that numbers a pin never is a designator; a
+passive's value is never one of its printed tolerance, voltage, current or
+package parameters. A net label attaches to the wire under its baseline. Power
+ports drawn edge to edge, such as GND bars on adjacent pins, each become their
+own port, and port names are shared out nearest first; a text whose baseline
+lies on a wire is a net label rather than a port name, unless it sits where
+Altium prints the name, centred on the port's stem just past the end of its
+glyph; two port names printed as one span (`GNDGND`) are split again. A wire
+that hops over another with a small arc is rejoined, whether it runs
+horizontally or vertically. Because such projects use flat net-identifier
+scope, every net label becomes a KiCad global label, and so does every Altium
+port: the filled arrow or box drawn in the accent colour with its name inside
+becomes a global label at the side a wire or pin ends on. Titles, page
+numbers, and sheet names are read from the sheet-template title block; the
+template itself stays residual graphics. Not-fitted variant parts print dimmed
+gray and are recovered with KiCad's native do-not-populate state; because a
+gray pin stub and a gray body edge share colour and width, a stroke counts as
+a pin only when one of its ends hangs free of the rest of the part or, on a
+gray rectangle body, when it stands on an edge and runs square away from it;
+the part's gray pin numbers are read too. Multi-channel designs can print one
+logical designator on several pages; duplicates are suffixed (`R13_2`) to keep
+the flat project annotation-unique. A multi-unit part counts first and parts
+with pins come before pinless boxes in that numbering, so an overview block
+does not take a part's designator. Circles that only touch, such as test
+points stacked on a 2.54 mm pitch, stay separate symbols, and an output pin
+drawn behind an inversion bubble on a slanted edge is kept, as are pins that
+start inside a symbol's outline, such as a diode's. Buses and bus entries are
+not yet recovered; per-object color overrides fall back to residual graphics.
 
 An Altium value is looked for beside the designator, directly below the body
 of a connector or IC (its text box may graze the body's edge), and rotated
@@ -129,7 +133,7 @@ Useful options:
 ```text
 --paper auto|A0|A1|A2|A3|A4  select the source Capture sheet size
 --flavor auto|orcad|altium     select the authoring EDA tool (auto reads the
-                               PDF metadata)
+                               PDF metadata, then the drawing colors)
 --no-graphics                  omit the residual PDF vector/text trace
 --infer-footprints             infer SMD footprints for two-terminal passives
 --kicad-rcl                    use standard KiCad Device R/C/L/ferrite symbols
