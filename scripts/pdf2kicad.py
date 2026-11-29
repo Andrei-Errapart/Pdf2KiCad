@@ -4728,7 +4728,9 @@ def _power_symbol_instance(
             (text["x"] + text["x1"]) / 2,
             (text["y"] + text["y1"]) / 2,
         )
-        value_angle = int(round(text.get("angle", 0))) % 360
+        # KiCad turns a field with its symbol, and draws one at 180 degrees
+        # upside down.
+        value_angle = (int(round(text.get("angle", 0))) - angle) % 180
         value_hide = ""
     else:
         value_x, value_y = x, y

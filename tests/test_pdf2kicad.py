@@ -4122,6 +4122,87 @@ class PowerSymbolTests(unittest.TestCase):
         self.assertNotIn('(text "VRAIL_A"', rendered)
         self.assertNotIn("(color 0 0 0 1)", rendered)
 
+    def test_port_name_is_drawn_as_printed(self):
+        # KiCad 10 turns the fields of a symbol at 90 or 270 degrees by 90
+        # degrees, and draws a field at 180 degrees upside down otherwise.
+        value_angles = {
+            0: {0: 0, 90: 90, 180: 0, 270: 90},
+            90: {0: 90, 90: 0, 180: 90, 270: 0},
+            180: {0: 0, 90: 90, 180: 0, 270: 90},
+            270: {0: 90, 90: 0, 180: 90, 270: 0},
+        }
+        transform = pdf2kicad.coordinate_transform("A4")
+        x, y = transform.xy(30.0, 20.0)
+        value_x, value_y = transform.xy(34.0, 26.0)
+        for name, glyph in (
+            ("+5V", "supply"),
+            ("QRAIL_6", "supply"),
+            ("VEE", "supply"),
+            ("GND", "ground"),
+            ("QGND_6", "ground"),
+        ):
+            for angle, expected in value_angles.items():
+                for printed, value_angle in expected.items():
+                    half_width, half_height = (
+                        (4.0, 1.0) if printed in (0, 180) else (1.0, 4.0)
+                    )
+                    power = {
+                        "name": name,
+                        "glyph": glyph,
+                        "point": (30.0, 20.0),
+                        "angle": angle,
+                        "text": {
+                            "text": name,
+                            "x": 34.0 - half_width,
+                            "y": 26.0 - half_height,
+                            "x1": 34.0 + half_width,
+                            "y1": 26.0 + half_height,
+                            "angle": float(printed),
+                        },
+                    }
+                    with self.subTest(
+                        name=name, angle=angle, printed=printed
+                    ):
+                        placement = pdf2kicad._power_symbol_instance(
+                            pdf2kicad.UuidFactory(b"port-name"),
+                            transform,
+                            power,
+                        )
+                        self.assertIn(
+                            f"\t\t(at {x:.2f} {y:.2f} {angle})\n"
+                            "\t\t(unit 1)\n",
+                            placement,
+                        )
+                        self.assertIn(
+                            f'\t\t(property "Value" "{name}"\n'
+                            f"\t\t\t(at {value_x:.2f} {value_y:.2f} "
+                            f"{value_angle})\n"
+                            "\t\t\t(effects (font (size 1.27 1.27)))\n",
+                            placement,
+                        )
+
+    def test_port_without_printed_name_hides_its_value(self):
+        transform = pdf2kicad.coordinate_transform("A4")
+        x, y = transform.xy(30.0, 20.0)
+        for angle in (0, 90, 180, 270):
+            with self.subTest(angle=angle):
+                placement = pdf2kicad._power_symbol_instance(
+                    pdf2kicad.UuidFactory(b"hidden-port-name"),
+                    transform,
+                    {
+                        "name": "GND",
+                        "glyph": "ground",
+                        "point": (30.0, 20.0),
+                        "angle": angle,
+                    },
+                )
+                self.assertIn(
+                    '\t\t(property "Value" "GND"\n'
+                    f"\t\t\t(at {x:.2f} {y:.2f} {angle})\n"
+                    "\t\t\t(effects (font (size 1.27 1.27)) (hide yes))\n",
+                    placement,
+                )
+
     def test_existing_power_name_is_used_case_insensitively(self):
         power = {
             "name": "vdd",
