@@ -67,7 +67,7 @@ Everything not attributed below is invented:
   "pdf2kicad: take an Altium power port's name from where it is printed";
   beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
   -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz, -5bh, -zqh, -zau,
-  -t05 and -0ly;
+  -t05, -0ly and -d2u;
   the design document `doc/specs/2026-11-29-altium-print-scale-design.md`;
   the drawing counts quoted in `README.md`.
 
@@ -87,7 +87,8 @@ Everything not attributed below is invented:
   "pdf2kicad: keep the scale of Altium sheets on every paper";
   beads Pdf2KiCad-90z and -01x (the not-fitted R23/R24 on page 9), -9i6
   (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
-  -1ul, -7tl, -vqz, -5bh, -zqh, -rq5, -w3f, -zau and -0ly; the design document
+  -1ul, -7tl, -vqz, -5bh, -zqh, -rq5, -w3f, -zau, -0ly and -d2u; the design
+  document
   `doc/specs/2026-11-29-altium-print-scale-design.md`.
 
 ### WeAct STM32G474 core board V10, WeAct Studio
@@ -149,6 +150,6 @@ Everything not attributed below is invented:
   "pdf2kicad: keep pins that start inside an Altium symbol's outline"
   (D1 and D2) and "pdf2kicad: take Altium designators off the prefix
   list" (USB1 and EPCU1);
-  beads Pdf2KiCad-8k5, -2gk, -9i6, -ehx, -xyc and -vqz; the design
+  beads Pdf2KiCad-8k5, -2gk, -9i6, -ehx, -xyc, -vqz and -d2u; the design
   document `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing
   counts quoted in `README.md`.

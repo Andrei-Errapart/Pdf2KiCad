@@ -1,7 +1,9 @@
 # Rescaling Altium sheets that were printed scaled down
 
 Status: approved by the owner on 2026-11-29, after three reviews (Codex, a
-fresh agent, Codex again)
+fresh agent, Codex again); amended while it was built, on the same day, where
+marked *amended*: the hairlines under Widths, and the factors near 1 and below
+0.3 under Override
 Tracking: beads `Pdf2KiCad-vqz`
 
 ## Goal
@@ -102,14 +104,14 @@ A trial of the design below, with the output of kicad-cli for the nets, gave:
   size and four reductions, 509 of 520 pages were right, 11 left alone and
   none wrong.
 - Of 253,305 full-size custom sheets tried (102 to 607 mm by 76 to 429 mm in
-  steps of 2.54 mm, with 13 margins from 1.27 to 10.16 mm), 760 have a
-  border that looks like a standard sheet's printed smaller, all of them
-  with a custom margin too. Wires on the 1.27 mm grid keep all but 21 of
-  those as printed. The 21 are half a standard sheet's size with half its
-  margin, and the wires fit a half-size grid as well; such a sheet comes out
-  twice too large, which the owner accepted. Leaving every page as printed whose wires fit the
-  full-size grid would spare them, but also leave 16 of the 17 pages of
-  TE0725 and TE0725LP printed at half size that have wires, as these are
+  steps of 2.54 mm, with 13 margins from 1.27 to 10.16 mm), 760 have a border
+  that looks like a standard sheet's printed smaller, all of them with a
+  custom margin too. Wires on the 1.27 mm grid keep all but 21 of those as
+  printed. The 21 are half a standard sheet's size with half its margin, and
+  the wires fit a half-size grid as well; such a sheet comes out twice too
+  large, which the owner accepted. Leaving every page as printed whose wires
+  fit the full-size grid would spare them, but also leave 16 of the 17 pages
+  of TE0725 and TE0725LP printed at half size that have wires, as these are
   drawn on a 2.54 mm grid.
 - The three full-size boards byte-identical.
 - Reprinted at 0.93, 0.9, 0.8, 0.733, 0.667, 0.6, 0.5, 0.41 and 0.35 and
@@ -123,9 +125,13 @@ A trial of the design below, with the output of kicad-cli for the nets, gave:
   2 to 5 nets at 0.733. All no-connects are lost from 0.733 down.
 - The same at 0.733 and 0.5 with coordinates and widths rounded to 1/600 and
   1/300 inch: 7 of 12 runs have the original nets, the others lose or change
-  1 to 6 of 91 to 276. Codex, rounding in its own way, had 8 clean runs and
-  2 to 8 nets in the others. At 0.35, 2 of 6 runs are clean, with up to 10
-  nets in the others.
+  1 to 6 of 91 to 276. Codex, rounding in its own way, had 8 clean runs and 2
+  to 8 nets in the others. At 0.35, 2 of 6 runs are clean, with up to 11 nets
+  in the others. *Amended:* without the rule for hairlines (Widths), all
+  no-connects are lost at 1/300 inch at 0.7327, 0.6, 0.5 and 0.35 and at
+  1/600 at 0.35, which the trial had not compared. With it they are all kept,
+  but at 0.35 and 1/300; at 0.5 and 1/300 there are 2 or 3 pins too many on
+  the TE boards, with and without it, from hairlines of other colors.
 - WeAct: 57 components and 237 pins instead of 47 and 217; 9 unconnected
   pins instead of 30. Seven of the nine are `Pdf2KiCad-506`; at the other two
   no wire is drawn. No net splits. 01Space: no node lost, no net split or
@@ -215,6 +221,17 @@ apart strokes below and above 0.1 to 0.25 mm. Restoring Altium's width
 classes from the wires' width gave the same nets in 18 rounded and 24 exact
 runs, and lost all pins of a sheet drawn with 0.508 mm wires.
 
+*Amended:* hairlines stay thin. A driver draws no stroke thinner than one
+step, and a step of 1/300 inch divided by the scale (0.116 mm at 0.733) is
+too thick for a no-ERC cross, and at 0.5 for a port's outline. A stroke in
+the no-ERC red or the accent color that was printed at most 0.6 times as wide
+as the page's wires most commonly are, and is below 0.19 mm after division,
+therefore becomes 0.04 mm wide. Wires (navy), pins (black, gray) and blue
+symbol graphics never do: a rule for strokes of any color turned thin wires
+into hairlines on sheets wired mostly with thick ones. Accepted: on a sheet
+wired mostly with 0.508 mm, printed at about 0.45 to 0.5 and rounded to 1/300
+inch, a pin shorter than 1 mm that ends on a power port is lost.
+
 ### Paper
 
 - `pdf2kicad.coordinate_transform` applies Capture's print factors to
@@ -246,13 +263,14 @@ runs, and lost all pins of a sheet drawn with 0.508 mm wires.
   1 % and gives the phase, as in step 3, but does not contradict it. A user
   knows about two digits: given 0.735 or 0.73 for 0.733, exact and rounded
   prints of the three boards lose up to 13 nets without refinement, with it
-  none and up to 2. A page
-  without such a border takes its paper from its size divided by the scale,
-  as a full-size page does, is centred on it, and keeps its title-block
-  region. 1 turns rescaling off. `auto` does nothing to a PDF read as OrCAD;
-  a factor there, or one outside 0.1 to 1, is a `ConversionError`.
-  `pdf_dump` takes the option too, with and without `--decode`, and
-  `convert_pdf_bytes` gets the keyword `print_scale`.
+  none and up to 2. A page without such a border takes its paper from its
+  size divided by the scale, as a full-size page does, is centred on it, and
+  keeps its title-block region. 1 turns rescaling off, and so does a factor
+  that ends at 0.9995 or more once border and wires refined it (*amended*). A
+  factor below 0.3 also finds borders of that size (*amended*). `auto` does
+  nothing to a PDF read as OrCAD; a factor there, or one outside 0.1 to 1, is
+  a `ConversionError`. `pdf_dump` takes the option too, with and without
+  `--decode`, and `convert_pdf_bytes` gets the keyword `print_scale`.
 - The summary gives `print_scale` per page, and the CLI says when a page
   was rescaled.
 - The web page shows it above the table, for example "page 1 was printed at
