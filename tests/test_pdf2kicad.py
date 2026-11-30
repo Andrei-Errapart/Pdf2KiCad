@@ -4726,6 +4726,333 @@ class LocalLabelTests(unittest.TestCase):
         self.assertAlmostEqual(labels[0]["point"][0], 11.7493)
         self.assertEqual(labels[0]["point"][1], 20.0)
 
+    # The direction in which a text at each angle reads, and the one from its
+    # baseline away from it.
+    READING = {
+        0: ((1, 0), (0, 1)),
+        90: ((0, -1), (1, 0)),
+        180: ((-1, 0), (0, -1)),
+        270: ((0, 1), (-1, 0)),
+    }
+    ROTATED = (90, 180, 270)
+
+    @classmethod
+    def placed(cls, angle, along, below, origin=(50.0, 50.0)):
+        """A point ``along`` a text's direction and ``below`` its anchor."""
+        return tuple(
+            origin[axis] + reading * along + across * below
+            for axis, (reading, across) in enumerate(zip(*cls.READING[angle]))
+        )
+
+    @classmethod
+    def alias(cls, name, angle, size=1.6, off=0.0, origin=(50.0, 50.0)):
+        """A net alias 6 mm long whose anchor is ``off`` above ``origin``."""
+        start, bottom = 0.218 * size, -0.160 * size - off
+        xs, ys = (
+            sorted(values) for values in zip(
+                cls.placed(angle, start, bottom, origin),
+                cls.placed(angle, start + 6.0, bottom - 1.374 * size, origin),
+            )
+        )
+        return {
+            "text": name, "x": xs[0], "y": ys[0], "x1": xs[1], "y1": ys[1],
+            "size": size, "angle": angle, "color": "#000000",
+        }
+
+    @classmethod
+    def wire_along(cls, angle, below=0.0, start=-4.0, end=12.0,
+                   origin=(50.0, 50.0)):
+        return wire(*cls.placed(angle, start, below, origin),
+                    *cls.placed(angle, end, below, origin))
+
+    @classmethod
+    def wire_across(cls, angle, along, start=-9.0, end=9.0):
+        return wire(*cls.placed(angle, along, start),
+                    *cls.placed(angle, along, end))
+
+    @staticmethod
+    def rounded(point):
+        return tuple(round(value, 3) for value in point)
+
+    def assert_labels(self, texts, wires, expected, *buses):
+        """The labels found, by name, and where; no other text is consumed."""
+        consumed = set()
+        labels = pdf2kicad.decode_local_labels(
+            {"texts": texts}, wires, consumed, *buses
+        )
+        self.assertEqual(
+            {label["name"]: self.rounded(label["point"]) for label in labels},
+            {name: self.rounded(point) for name, point in expected.items()},
+        )
+        self.assertEqual(len(consumed), len(expected))
+
+    def test_labels_side_by_side_take_the_wires_at_their_baselines(self):
+        # The far side of each label is nearer to the next wire than its
+        # baseline is to its own.
+        names = ("LINK_A", "LINK_B", "LINK_C")
+        for angle, (_along, below) in self.READING.items():
+            for pitch, size in ((2.54, 1.6), (1.27, 0.8), (0.889, 0.56)):
+                points = [
+                    self.placed(angle, 0.0, row * pitch) for row in range(3)
+                ]
+                wires = [self.wire_along(angle, row * pitch)
+                         for row in range(3)]
+                for rows in ((0, 1, 2), (0, 2), (0,), (1,), (2,)):
+                    with self.subTest(angle=angle, pitch=pitch, rows=rows):
+                        texts = [
+                            self.alias(names[row], angle, size,
+                                       origin=points[row])
+                            for row in rows
+                        ]
+                        self.assert_labels(
+                            texts, wires,
+                            {names[row]: points[row] for row in rows},
+                        )
+
+    def test_labels_reach_as_far_from_their_anchors_at_every_angle(self):
+        # 0.3 times the size, but 0.42 mm for small texts.
+        for angle in self.READING:
+            for size, off, found in (
+                (2.0, 0.59, True), (2.0, 0.61, False),
+                (1.0, 0.41, True), (1.0, 0.43, False),
+            ):
+                with self.subTest(angle=angle, size=size, off=off):
+                    self.assert_labels(
+                        [self.alias("LINK_A", angle, size, off)],
+                        [self.wire_along(angle)],
+                        {"LINK_A": (50.0, 50.0)} if found else {},
+                    )
+
+    def test_label_stands_on_or_hangs_from_a_wire_across_it(self):
+        # The next wire along it touches the far side of the text.
+        for angle in self.READING:
+            with self.subTest(angle=angle):
+                self.assert_labels(
+                    [self.alias("LINK_A", angle)],
+                    [
+                        self.wire_along(angle, -1.534 * 1.6, start=2.0),
+                        self.wire_across(angle, 0.0),
+                    ],
+                    {"LINK_A": (50.0, 50.0)},
+                )
+
+    def test_rotated_label_at_the_bus_entries_takes_the_wire_of_its_row(self):
+        # The entry of the next row ends at the far corner of the text.
+        for angle in self.ROTATED:
+            with self.subTest(angle=angle):
+                bus = self.wire_across(angle, 8.0)
+                drawn = []
+                for row in (-2.54, 0.0, 2.54):
+                    drawn.append(self.wire_along(angle, row, end=6.73))
+                    drawn.append(wire(*self.placed(angle, 6.73, row),
+                                      *self.placed(angle, 8.0, row + 1.27)))
+                wires, entries = pdf2kicad.decode_bus_entries(drawn, [bus])
+                self.assertEqual(len(entries), 3)
+                for candidates in (wires, drawn):
+                    self.assert_labels(
+                        [self.alias("LINK_A", angle)], candidates,
+                        {"LINK_A": (50.0, 50.0)}, [bus],
+                    )
+
+    def test_rotated_name_of_a_bus_does_not_label_a_wire(self):
+        for angle in self.ROTATED:
+            bus = self.wire_along(angle)
+            name = self.alias("LINK[7..0]", angle, 1.8)
+            for where, wires in (
+                # The wires of the bus end at its entries.
+                ("entries", [self.wire_across(angle, along, end=-2.54)
+                             for along in (0.85, 3.39, 5.93)]),
+                ("crossing", [self.wire_across(angle, -0.3)]),
+            ):
+                with self.subTest(angle=angle, where=where):
+                    self.assert_labels([name], wires, {}, [bus])
+                    # A wire in the place of the bus has that name.
+                    self.assert_labels([name], wires + [bus],
+                                       {"LINK[7..0]": (50.0, 50.0)}, [])
+
+    def test_rotated_label_off_its_wire_never_takes_the_next_one(self):
+        # Its own wire is not at its anchor, but nearer to its baseline than
+        # the next one, which touches its far side.
+        for angle in self.ROTATED:
+            for off, found in ((0.7, False), (-0.6, True)):
+                label = self.alias("LINK_A", angle, off=off)
+                own = self.wire_along(angle)
+                following = self.wire_along(angle, -1.534 * 1.6 - off)
+                for wires in ([own], [own, following], [following, own]):
+                    with self.subTest(angle=angle, off=off, wires=len(wires)):
+                        consumed = set()
+                        labels = pdf2kicad.decode_local_labels(
+                            {"texts": [label]}, wires, consumed
+                        )
+                        self.assertEqual(len(labels), found)
+                        self.assertEqual(len(consumed), found)
+                        for found_label in labels:
+                            axis = 1 if angle == 180 else 0
+                            self.assertAlmostEqual(
+                                found_label["point"][axis], 50.0
+                            )
+
+    def test_rotated_label_is_found_on_a_wire_drawn_in_pieces(self):
+        # The piece nearest to its baseline is out of reach of its sides'
+        # corners and middles; the others are nearer than the next wire.
+        for angle in self.ROTATED:
+            label = self.alias("LINK_A", angle, off=-0.6)
+            with self.subTest(angle=angle):
+                (found,) = pdf2kicad.decode_local_labels(
+                    {"texts": [label]},
+                    [
+                        self.wire_along(angle, 0.6 - 1.534 * 1.6),
+                        self.wire_along(angle, 0.0, end=1.2),
+                        self.wire_along(angle, 0.03, start=1.2, end=2.8),
+                        self.wire_along(angle, 0.0, start=2.8),
+                    ],
+                    set(),
+                )
+                axis = 1 if angle == 180 else 0
+                self.assertAlmostEqual(found["point"][axis], 50.0)
+
+    def test_rotated_label_is_still_found_by_its_other_sides(self):
+        # No wire is nearer to its baseline than the first one.
+        for angle in self.ROTATED:
+            label = self.alias("LINK_A", angle)
+            end = 0.218 * 1.6 + 6.0
+            for where, wires in (
+                ("far side", [self.wire_along(angle, -1.534 * 1.6),
+                              self.wire_along(angle, 3.0)]),
+                ("end", [self.wire_along(angle, -0.847 * 1.6, start=end),
+                         self.wire_along(angle, 3.0)]),
+                ("wire across its end", [self.wire_across(angle, end + 0.2),
+                                         self.wire_along(angle, 3.0)]),
+                ("middle", [self.wire_along(angle, -0.847 * 1.6),
+                            self.wire_along(angle, -0.847 * 1.6 - 1.27)]),
+            ):
+                for order in (wires, wires[::-1]):
+                    with self.subTest(angle=angle, where=where):
+                        (found,) = pdf2kicad.decode_local_labels(
+                            {"texts": [label]}, order, set()
+                        )
+                        ends = [(wires[0][key]["x"], wires[0][key]["y"])
+                                for key in ("start", "end")]
+                        self.assertAlmostEqual(
+                            pdf2kicad._point_to_segment(
+                                found["point"], *ends
+                            )[0], 0.0,
+                        )
+
+    def test_level_and_slanted_labels_are_found_by_any_side_as_before(self):
+        # A wire or bus nearer to the baseline does not matter.
+        far = -1.534 * 1.6 - 0.7
+        level = self.alias("LINK_A", 0, off=0.7)
+        expected = {"LINK_A": self.placed(0, 0.218 * 1.6, far)}
+        wires = [self.wire_along(0), self.wire_along(0, far)]
+        self.assert_labels([level], wires, expected)
+        self.assert_labels([level], wires, expected,
+                           [self.wire_along(0, -0.7)])
+        self.assert_labels([{**level, "angle": 45.0}], wires, expected)
+
+    def test_anchor_is_that_of_the_text_in_the_pdf(self):
+        # Turned about its anchor, the text is printed at each angle.
+        mm = 72 / 25.4
+        size = 1.6
+        start, bottom = 0.218 * size, (0.160 + 0.299) * size
+        doc = fitz.open()
+        for angle in self.READING:
+            page = doc.new_page()
+            x, baseline = self.placed(angle, start, -bottom)
+            page.insert_text(
+                (x * mm, baseline * mm), "LINK_A", fontname="helv",
+                fontsize=size * mm, rotate=angle,
+            )
+            (text,) = pdf_dump.extract_texts(page, raw=False)
+            with self.subTest(angle=angle):
+                self.assertEqual(text["angle"], angle)
+                self.assert_labels(
+                    [{**text, "color": "#000000"}],
+                    [self.wire_along(angle), self.wire_across(angle, 0.0)],
+                    {"LINK_A": (50.0, 50.0)},
+                )
+
+    def test_drawn_sheet_is_connected_by_its_rotated_labels(self):
+        # U1 and U2 face each other; the labels on U1's wires read up, those
+        # on U2's down, in the opposite order.  U3's wires end at a bus whose
+        # name is printed along it; their entries are its other ends.
+        grid, size = synthetic.G, 1.6
+        document = fitz.open()
+        document.set_metadata({"creator": "OrCAD Capture style"})
+        sheet = synthetic._Sheet(document)
+
+        def alias(name, angle, x, y, size=size):
+            at, baseline = self.placed(
+                angle, 0.218 * size,
+                -(0.160 + synthetic.FONT_BOX["helv"][1]) * size, (x, y),
+            )
+            sheet.page.insert_text(
+                (at * synthetic.MM, baseline * synthetic.MM), name,
+                fontname="helv", fontsize=size * synthetic.MM, rotate=angle,
+            )
+
+        for reference, body, pin_y, wire_y in (
+            ("U1", (20, 12, 26, 16), 18, 24), ("U2", (20, 34, 26, 38), 32, 26),
+        ):
+            synthetic._orcad_box(
+                sheet, reference, "SYN-LINK",
+                tuple(value * grid for value in body),
+                [(str(pin), f"P{pin}", ((20 + pin) * grid, pin_y * grid))
+                 for pin in range(1, 5)],
+            )
+            for pin in range(1, 5):
+                x = (20 + pin) * grid
+                synthetic._wire(
+                    sheet, synthetic.ORCAD_WIRE,
+                    [(x, pin_y * grid), (x, wire_y * grid)],
+                )
+                if reference == "U1":
+                    alias(f"LINK_{pin}", 90, x, wire_y * grid - 1.0)
+                else:
+                    alias(f"LINK_{5 - pin}", 270, x, wire_y * grid + 1.0)
+        bus_x = 50 * grid
+        synthetic._wire(
+            sheet, synthetic.ORCAD_BUS,
+            [(bus_x, 20 * grid), (bus_x, 32 * grid)], width=0.4,
+        )
+        alias("SPARE[1..4]", 90, bus_x, 30 * grid, size=1.8)
+        synthetic._orcad_box(
+            sheet, "U3", "SYN-SPARE",
+            (40 * grid, 20 * grid, 44 * grid, 31 * grid),
+            [(str(pin), f"P{pin}", (46 * grid, (20 + 2 * pin) * grid))
+             for pin in range(1, 5)],
+        )
+        for pin in range(1, 5):
+            y = (20 + 2 * pin) * grid
+            synthetic._wire(
+                sheet, synthetic.ORCAD_WIRE,
+                [(46 * grid, y), (49 * grid, y), (bus_x, y + grid)],
+            )
+
+        files, summary = pdf2kicad.convert_pdf_bytes(
+            document.tobytes(no_new_id=True), "rotated.pdf"
+        )
+        (page,) = summary["pages"]
+        recovered = synthetic_checks.read_sheet(
+            page["sheet_file"], files[page["sheet_file"]]
+        )
+        self.assertEqual(
+            synthetic_checks.netlist([recovered]),
+            {
+                **{
+                    frozenset({("U1", str(pin)), ("U2", str(5 - pin))}):
+                        frozenset({f"LINK_{pin}"})
+                    for pin in range(1, 5)
+                },
+                **{
+                    frozenset({("U3", str(pin))}): frozenset()
+                    for pin in range(1, 5)
+                },
+            },
+        )
+        self.assertEqual((page["local_labels"], page["bus_entries"]), (8, 4))
+        self.assertIn('(text "SPARE[1..4]"', recovered.text)
+
 
 class JunctionTests(unittest.TestCase):
     @staticmethod
@@ -13535,6 +13862,72 @@ class AssignValuesWireLabelTests(unittest.TestCase):
         # NET_A and LM358 both look like labels; each is tested against the
         # wires once, however many components there are.
         self.assertEqual(searched.call_count, 2)
+
+    def rotated_neighbours(self, angle, wires, flavor=None):
+        """What becomes of a text beside U7's designator, at the same angle.
+
+        The text is 6 mm long and 2.198 mm wide; its anchor is at (50, 50).
+        """
+        text = LocalLabelTests.alias("SYN_AMP", angle)
+        reference = LocalLabelTests.alias(
+            "U7", angle, origin=LocalLabelTests.placed(angle, 0.0, -2.6)
+        )
+        for item in (text, reference):
+            item["font"] = "Times New Roman"
+        xs, ys = (
+            sorted(values) for values in zip(
+                LocalLabelTests.placed(angle, -6.0, 4.0),
+                LocalLabelTests.placed(angle, 14.0, 12.0),
+            )
+        )
+        part = {
+            "reference": "U7",
+            "reference_text": reference,
+            "bbox": {"x0": xs[0], "y0": ys[0], "x1": xs[1], "y1": ys[1]},
+            "body_lines": [],
+            "pins": [],
+        }
+        page = {
+            "lines": [], "rectangles": [], "curves": [],
+            "texts": [reference, text],
+            "decoded": {"wires": wires},
+        }
+        if flavor:
+            page["flavor"] = flavor
+        consumed = {pdf2kicad._text_key(reference)}
+        pdf2kicad.assign_values(page, [part], consumed)
+        labels = pdf2kicad.decode_local_labels(page, wires, consumed)
+        return part["value"], [label["name"] for label in labels]
+
+    def test_rotated_label_on_its_wire_is_not_a_value(self):
+        for angle in LocalLabelTests.READING:
+            with self.subTest(angle=angle):
+                self.assertEqual(
+                    self.rotated_neighbours(
+                        angle, [LocalLabelTests.wire_along(angle)]
+                    ),
+                    ("U", ["SYN_AMP"]),
+                )
+
+    def test_rotated_value_beside_a_wire_is_not_a_label(self):
+        # The wire touches the value's far side, or passes its baseline.
+        for angle in LocalLabelTests.READING:
+            for below in (-1.534 * 1.6, 0.8):
+                with self.subTest(angle=angle, below=below):
+                    self.assertEqual(
+                        self.rotated_neighbours(
+                            angle, [LocalLabelTests.wire_along(angle, below)]
+                        ),
+                        ("SYN_AMP", []),
+                    )
+
+    def test_rotated_altium_value_is_not_read_as_a_capture_label(self):
+        for angle in (90, 180, 270):
+            with self.subTest(angle=angle):
+                value, _labels = self.rotated_neighbours(
+                    angle, [LocalLabelTests.wire_along(angle)], "altium"
+                )
+                self.assertEqual(value, "SYN_AMP")
 
 
 def vector_pdf_bytes(pages=1):

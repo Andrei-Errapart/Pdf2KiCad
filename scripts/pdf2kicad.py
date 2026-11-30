@@ -2525,15 +2525,31 @@ def _enrich_component(
         _configure_standard_passive(component, transform)
 
 
-def _local_label_anchor(text: dict) -> tuple[float, float]:
+def _local_label_anchor(
+    text: dict, flavor: str | None = None
+) -> tuple[float, float]:
+    """Where a Capture net label is anchored, before and below its text.
+
+    Capture keeps one point and a number of quarter turns for a label, so a
+    rotated one is taken to be the level one turned about its anchor.  Altium
+    anchors its labels elsewhere; its rotated texts go by their centers.
+    """
     bbox = _text_bbox(text)
     size = max(float(text.get("size") or 0), 0.1)
     angle = int(round(text.get("angle", 0))) % 360
+    before, below = 0.218 * size, 0.160 * size
     if angle == 0:
         return (
-            text["x"] - 0.218 * size,
-            text["y1"] + 0.160 * size,
+            text["x"] - before,
+            text["y1"] + below,
         )
+    if flavor != "altium":
+        if angle == 90:
+            return (bbox["x1"] + below, bbox["y1"] + before)
+        if angle == 180:
+            return (bbox["x1"] + before, bbox["y0"] - below)
+        if angle == 270:
+            return (bbox["x0"] - below, bbox["y0"] - before)
     return (
         (bbox["x0"] + bbox["x1"]) / 2,
         (bbox["y0"] + bbox["y1"]) / 2,
@@ -2609,7 +2625,7 @@ def assign_values(
                 # component, so it is worked out once per text.
                 if text_index not in labels_wire:
                     labels_wire[text_index] = bool(_nearest_wire_point(
-                        [_local_label_anchor(text)],
+                        [_local_label_anchor(text, page.get("flavor"))],
                         wires,
                         max(0.42, float(text.get("size") or 0.1) * 0.30),
                     ))
@@ -3479,8 +3495,39 @@ def decode_no_connects(
     return no_connects
 
 
+def _wires_nearest_to_baseline(text: dict, wires: list[dict]) -> list[dict]:
+    """The wires as near as any to the line that a rotated label stands on.
+
+    The line runs from the label's anchor to the end of its text.
+    """
+    x, y = anchor = _local_label_anchor(text)
+    bbox = _text_bbox(text)
+    end = {
+        90: (x, bbox["y0"]),
+        180: (bbox["x0"], y),
+        270: (x, bbox["y1"]),
+    }[int(round(text.get("angle", 0))) % 360]
+    line = _curve_bbox({"points": [anchor, end]})
+    distances = [
+        _bbox_distance(line, _curve_bbox({
+            "points": [
+                (wire[key]["x"], wire[key]["y"]) for key in ("start", "end")
+            ],
+        }))
+        for wire in wires
+    ]
+    nearest = min(distances, default=0.0)
+    return [
+        wire for wire, distance in zip(wires, distances)
+        if distance <= nearest + 0.05
+    ]
+
+
 def decode_local_labels(
-    page: dict, wires: list[dict], consumed_texts: set[tuple]
+    page: dict,
+    wires: list[dict],
+    consumed_texts: set[tuple],
+    buses: list[dict] | tuple = (),
 ) -> list[dict]:
     labels = []
     seen = set()
@@ -3502,7 +3549,11 @@ def decode_local_labels(
         # The Capture text baseline is the electrical anchor.  In dense bus
         # breakouts a far text-box corner may be even closer to a diagonal bus
         # entry, so only consider corners when the baseline has no wire.
-        hit = _nearest_wire_point([anchor], wires, max_distance)
+        candidates = wires
+        rotated = int(round(text.get("angle", 0))) % 360 in (90, 180, 270)
+        if rotated:
+            candidates = [*wires, *buses]
+        hit = _nearest_wire_point([anchor], candidates, max_distance)
         fallback_points = [
             (bbox["x0"], bbox["y0"]),
             (bbox["x0"], bbox["y1"]),
@@ -3514,12 +3565,15 @@ def decode_local_labels(
             (bbox["x1"], (bbox["y0"] + bbox["y1"]) / 2),
         ]
         if not hit:
+            if rotated:
+                # The next wire can touch the label's other sides.
+                candidates = _wires_nearest_to_baseline(text, candidates)
             hit = _nearest_wire_point(
                 fallback_points,
-                wires,
+                candidates,
                 max_distance,
             )
-        if not hit:
+        if not hit or any(hit[2] is bus for bus in buses):
             continue
         point = hit[1]
         name = value.upper()
@@ -4448,7 +4502,12 @@ def decode_page(page: dict) -> dict:
             consumed_texts,
             semantic_lines,
         )
-        local_labels = decode_local_labels(page, wires, consumed_texts)
+        local_labels = decode_local_labels(
+            page,
+            wires,
+            consumed_texts,
+            buses,
+        )
     worksheet = decoded.get("worksheet")
     if worksheet:
         semantic_lines.update(worksheet.get("line_indexes", []))
