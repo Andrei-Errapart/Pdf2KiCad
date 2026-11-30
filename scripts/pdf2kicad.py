@@ -76,6 +76,9 @@ PIN_LENGTH = 2.54
 PIN_TEXT_SIZE = 1.27
 DNP_SUFFIX_RE = re.compile(r"\s*\*DNP\s*$", re.IGNORECASE)
 LABEL_RE = re.compile(r"^[A-Za-z_+][A-Za-z0-9_./+#\-\[\]<>:]*$")
+# A Capture supply may also be named "-12V"; elsewhere, a text that begins with
+# a minus sign may be a mark, a value or a dash.
+NEGATIVE_SUPPLY_RE = re.compile(r"^-[A-Za-z0-9][A-Za-z0-9_./+#\-\[\]<>:]*$")
 # Altium net and rail names may begin with a digit ("1V2_MEM", "3.3V").
 ALTIUM_NET_NAME_RE = re.compile(r"^[A-Za-z0-9_+\-][A-Za-z0-9_./+#\-\[\]<>:]*$")
 GLOBAL_LABEL_PAGE_REFERENCE_RE = pdf_dump.GLOBAL_LABEL_PAGE_REFERENCE_RE
@@ -3052,12 +3055,11 @@ def decode_power_ports(
             if length == 0:
                 continue
             away = (away[0] / length, away[1] / length)
-            names = []
+            beyond = []
             for text in page["texts"]:
                 if (
                     text.get("color") != "#000000"
-                    or _text_key(text) in consumed_texts
-                    or not LABEL_RE.match(text.get("text", "").strip())
+                    or not text.get("text", "").strip()
                 ):
                     continue
                 center = (
@@ -3068,7 +3070,30 @@ def decode_power_ports(
                 along = offset[0] * away[0] + offset[1] * away[1]
                 across = abs(offset[0] * away[1] - offset[1] * away[0])
                 if -0.5 <= along <= 10.0 and across <= 5.0:
-                    names.append((along + across * 2.0, text))
+                    beyond.append((along + across * 2.0, text))
+            # Values, notes and net labels can begin with a minus sign, too,
+            # and the port's own name may be one that is not read ("12V"), so
+            # such a text is the name only if no other text is nearer.
+            nearest = min(
+                beyond,
+                key=lambda entry: _bbox_distance(
+                    _curve_bbox({"points": [midpoint]}), _text_bbox(entry[1])
+                ),
+                default=None,
+            )
+            if nearest and NEGATIVE_SUPPLY_RE.match(
+                nearest[1]["text"].strip()
+            ):
+                names = [nearest]
+            else:
+                names = [
+                    entry for entry in beyond
+                    if LABEL_RE.match(entry[1]["text"].strip())
+                ]
+            names = [
+                entry for entry in names
+                if _text_key(entry[1]) not in consumed_texts
+            ]
             if not names:
                 continue
             _score, text = min(names, key=lambda entry: entry[0])
