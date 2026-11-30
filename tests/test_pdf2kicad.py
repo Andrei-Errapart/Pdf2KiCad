@@ -6062,6 +6062,266 @@ class AltiumMergedSpanTests(unittest.TestCase):
                 pdf2kicad._split_parameter_reference(value), value
             )
 
+
+class TurnedMergedSpanTests(unittest.TestCase):
+    """Merged spans whose text reads upwards, leftwards or downwards."""
+
+    MM = 72 / 25.4
+    ORIGIN = (100.0, 100.0)
+    ANGLES = (0, 90, 180, 270)
+    NAVY, WINE = (0, 0, 0.502), (0.502, 0, 0)
+
+    @classmethod
+    def at(cls, angle, along, below):
+        # The point so far along a text that starts at the origin and reads
+        # at this angle, and so far below its baseline.
+        dx, dy = {
+            0: (along, below), 90: (below, -along),
+            180: (-along, -below), 270: (-below, along),
+        }[angle]
+        return (cls.ORIGIN[0] + dx, cls.ORIGIN[1] + dy)
+
+    def assert_reach(self, angle, text, start, end):
+        # Where the text starts and ends, along the reading direction.
+        left, top = self.ORIGIN
+        reach = {
+            0: (text["x"] - left, text["x1"] - left),
+            90: (top - text["y1"], top - text["y"]),
+            180: (left - text["x1"], left - text["x"]),
+            270: (text["y"] - top, text["y1"] - top),
+        }[angle]
+        for actual, expected in zip(reach, (start, end)):
+            self.assertAlmostEqual(actual, expected, delta=0.005)
+
+    @classmethod
+    def width(cls, value, font="tiro"):
+        return fitz.get_text_length(value, font, 2.28 * cls.MM) / cls.MM
+
+    @classmethod
+    def sheet(cls, angle, parts, color=NAVY, strokes=(), dots=(),
+              font="tiro", start=0.0):
+        # A page with the parts printed end to end.
+        page = fitz.open().new_page(width=297 * cls.MM, height=210 * cls.MM)
+
+        def point(along, below):
+            return fitz.Point(*cls.at(angle, along, below)) * cls.MM
+
+        shape = page.new_shape()
+        for begin, end, stroke_color in strokes:
+            shape.draw_line(point(*begin), point(*end))
+            shape.finish(color=stroke_color, width=0.254 * cls.MM,
+                         closePath=False)
+        for center, radius in dots:
+            shape.draw_circle(point(*center), radius * cls.MM)
+            shape.finish(color=(0, 0, 1), fill=(0, 0, 1),
+                         width=0.042 * cls.MM)
+        shape.commit()
+        for part in parts:
+            page.insert_text(point(start, 0.0), part, fontname=font,
+                             fontsize=2.28 * cls.MM, color=color,
+                             rotate=angle)
+            start += cls.width(part, font)
+        return page
+
+    def decode(self, page, merged):
+        dumped = pdf_dump.dump_page(page, raw=False, decode=True,
+                                    flavor="altium")
+        # PyMuPDF has merged the parts.
+        self.assertEqual([text["text"] for text in dumped["texts"]], [merged])
+        return dumped, pdf2kicad.decode_page(dumped)
+
+    def test_pieces_lie_where_their_parts_are_printed(self):
+        # Courier's letters are all equally wide, so the boxes of the pieces
+        # are those of the parts printed one by one.
+        for parts in (("TP3", "TP45"), ("47K", "5%", "R12")):
+            for angle in self.ANGLES:
+                with self.subTest(parts=parts, angle=angle):
+                    (merged,) = pdf_dump.extract_texts(
+                        self.sheet(angle, parts, font="cour"), raw=False
+                    )
+                    self.assertEqual(merged["text"], "".join(parts))
+                    self.assertEqual(merged["angle"], angle)
+                    start, alone = 0.0, []
+                    for part in parts:
+                        alone += pdf_dump.extract_texts(
+                            self.sheet(angle, (part,), font="cour",
+                                       start=start),
+                            raw=False,
+                        )
+                        start += self.width(part, "cour")
+                    pieces = pdf2kicad._split_text_span(merged, parts)
+                    self.assertEqual(len(pieces), len(parts))
+                    for piece, printed in zip(pieces, alone):
+                        for key in ("x", "y", "x1", "y1"):
+                            self.assertAlmostEqual(
+                                piece.pop(key), printed.pop(key), delta=0.005
+                            )
+                        self.assertEqual(piece, printed)
+
+    def test_pieces_share_out_their_span(self):
+        cuts = {
+            "right": ({"x1": 33.0}, {"x": 33.0}),
+            "up": ({"y": 45.0}, {"y1": 45.0}),
+            "left": ({"x": 35.0}, {"x1": 35.0}),
+            "down": ({"y1": 43.0}, {"y": 43.0}),
+        }
+        for angle, way in (
+            (0, "right"), (90, "up"), (180, "left"), (270, "down"),
+            (359.8, "right"), (89.8, "up"), (179.7, "left"), (270.4, "down"),
+            # A slanting span is cut across its height.
+            (30.0, "up"), (135.0, "up"), (200.0, "down"), (315.0, "down"),
+        ):
+            with self.subTest(angle=angle):
+                span = {
+                    "text": "R1247K/5", "x": 30.0, "y": 40.0, "x1": 38.0,
+                    "y1": 48.0, "angle": angle, "size": 2.28,
+                    "color": "#000000", "source_color": "#000080",
+                    "font": "Times New Roman", "bold": True, "italic": False,
+                }
+                before = dict(span)
+                pieces = pdf2kicad._split_text_span(span, ("R12", "47K/5"))
+                self.assertEqual(span, before)
+                self.assertEqual(pieces, [
+                    {**span, "text": part, **cut}
+                    for part, cut in zip(("R12", "47K/5"), cuts[way])
+                ])
+
+    def test_designators_stay_with_their_test_points(self):
+        # Two test points side by side under their designators, which meet.
+        for angle in self.ANGLES:
+            with self.subTest(angle=angle):
+                strokes, dots, hot = [], [], {}
+                for reference, along in (("TP3", 2.0), ("TP12", 7.0)):
+                    strokes += [
+                        ((along, 10.9), (along, 6.0), (0, 0, 0)),
+                        ((along, 20.9), (along, 10.9), self.NAVY),
+                    ]
+                    dots.append(((along, 4.73), 1.27))
+                    hot[reference] = [self.at(angle, along, 10.9)]
+                _page, semantic = self.decode(
+                    self.sheet(angle, ("TP3", "TP12"), strokes=strokes,
+                               dots=dots),
+                    "TP3TP12",
+                )
+                self.assertEqual(
+                    {part["reference"]: [(pin["hot"]["x"], pin["hot"]["y"])
+                                         for pin in part["pins"]]
+                     for part in semantic["components"]},
+                    hot,
+                )
+
+    def test_designator_is_kept_ahead_of_its_value(self):
+        # A capacitor lying along its designator and value.
+        strokes = [
+            ((3.0, 2.0), (3.0, 4.6), (0, 0, 1)),
+            ((3.8, 2.0), (3.8, 4.6), (0, 0, 1)),
+            ((3.0, 3.3), (0.4, 3.3), (0, 0, 0)),
+            ((3.8, 3.3), (6.4, 3.3), (0, 0, 0)),
+            ((0.4, 3.3), (-9.6, 3.3), self.NAVY),
+            ((6.4, 3.3), (16.4, 3.3), self.NAVY),
+        ]
+        for angle in self.ANGLES:
+            with self.subTest(angle=angle):
+                _page, semantic = self.decode(
+                    self.sheet(angle, ("C18 ", "4u7"), strokes=strokes),
+                    "C18 4u7",
+                )
+                (part,) = semantic["components"]
+                self.assertEqual(
+                    (part["reference"], part["value"], len(part["pins"])),
+                    ("C18", "4u7", 2),
+                )
+                total = self.width("C18 4u7")
+                cut = total * 3 / 7
+                self.assert_reach(angle, part["reference_text"], 0.0, cut)
+                self.assert_reach(angle, part["value_text"], cut, total)
+                self.assertEqual(part["reference_text"]["angle"], angle)
+                self.assertEqual(part["value_text"]["angle"], angle)
+
+    def test_capture_test_point_is_kept_ahead_of_its_value(self):
+        for angle in self.ANGLES:
+            with self.subTest(angle=angle):
+                corners = [self.at(angle, *corner) for corner in (
+                    (3.0, 2.0), (4.0, 3.0), (3.0, 4.0), (2.0, 3.0),
+                    (3.0, 2.0),
+                )]
+                start = self.at(angle, 0.0, -1.0)
+                end = self.at(angle, 9.0, 0.0)
+                page = {
+                    "lines": [
+                        line(pdf2kicad.BODY_COLOR, *self.at(angle, 3.0, 4.0),
+                             *self.at(angle, 3.0, 5.0)),
+                        line(pdf2kicad.PIN_COLOR, *self.at(angle, 3.0, 5.0),
+                             *self.at(angle, 3.0, 7.0)),
+                    ],
+                    "rectangles": [],
+                    "curves": [
+                        {"points": [list(corner) for corner in edge],
+                         "color": pdf2kicad.BODY_COLOR,
+                         "fill": pdf2kicad.BODY_COLOR, "width": 0.1}
+                        for edge in itertools.pairwise(corners)
+                    ],
+                    "texts": [{
+                        "text": "TP7TP_PAD", "color": "#000000",
+                        "x": min(start[0], end[0]),
+                        "y": min(start[1], end[1]),
+                        "x1": max(start[0], end[0]),
+                        "y1": max(start[1], end[1]),
+                        "size": 1.0, "angle": angle,
+                    }],
+                    "decoded": {"components": [], "wires": []},
+                }
+                (part,), consumed, _lines = pdf2kicad.decode_components(page)
+                pdf2kicad.assign_values(page, [part], consumed)
+                self.assertEqual(
+                    (part["reference"], part["value"], len(part["pins"])),
+                    ("TP7", "TP_PAD", 1),
+                )
+                self.assert_reach(angle, part["reference_text"], 0.0, 3.0)
+                self.assert_reach(angle, part["value_text"], 3.0, 9.0)
+
+    def test_repeated_port_names_are_cut_in_reading_order(self):
+        # Two ground ports side by side over their names, which meet.
+        width = self.width("GND")
+        middles = (width / 2, width * 3 / 2)
+        strokes = []
+        for middle in middles:
+            strokes += [
+                ((middle - 1.27, -3.0), (middle + 1.27, -3.0), self.WINE),
+                ((middle, -3.0), (middle, -5.54), self.WINE),
+                ((middle, -5.54), (middle, -15.54), self.NAVY),
+            ]
+        for angle in self.ANGLES:
+            with self.subTest(angle=angle):
+                page, semantic = self.decode(
+                    self.sheet(angle, ("GND", "GND"), self.WINE, strokes),
+                    "GNDGND",
+                )
+                self.assertEqual(
+                    [(text["text"], text["angle"]) for text in page["texts"]],
+                    [("GND", angle)] * 2,
+                )
+                for number, text in enumerate(page["texts"]):
+                    self.assert_reach(
+                        angle, text, number * width, (number + 1) * width
+                    )
+                ports = semantic["power_ports"]
+                self.assertEqual([port["name"] for port in ports],
+                                 ["GND", "GND"])
+                for middle in middles:
+                    hot = self.at(angle, middle, -5.54)
+                    self.assertEqual(
+                        sum(math.dist(port["point"], hot) < 0.1
+                            for port in ports),
+                        1,
+                    )
+                self.assertEqual(semantic["global_labels"], [])
+                self.assertLessEqual(
+                    {pdf2kicad._text_key(text) for text in page["texts"]},
+                    set(semantic["consumed_texts"]),
+                )
+
+
 class AltiumValueTests(unittest.TestCase):
     def test_ratings_and_tolerances_are_not_passive_values(self):
         for token in ("1%", "6.3V", "16V", "1A", "500mA", "0603", "X7R",

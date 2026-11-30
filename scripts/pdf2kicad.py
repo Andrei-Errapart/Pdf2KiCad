@@ -377,11 +377,17 @@ def _split_parameter_reference(value: str) -> tuple[str, ...] | None:
 
 
 def _split_text_span(text: dict, parts: tuple[str, ...]) -> list[dict]:
-    """Cut one text span into consecutive spans, proportionally by length."""
+    """Cut one text span into consecutive spans, proportionally by length.
+
+    The first part is where the text starts: at the bottom of one that reads
+    upwards, and on the right of one that is upside down.
+    """
     original = text.get("text", "").strip()
     total = max(len(original), 1)
-    horizontal = int(round(text.get("angle", 0))) % 180 == 0
-    start_key, end_key = ("x", "x1") if horizontal else ("y", "y1")
+    angle = int(round(text.get("angle", 0))) % 360
+    start_key, end_key = ("x", "x1") if angle % 180 == 0 else ("y", "y1")
+    if 0 < angle <= 180:
+        start_key, end_key = end_key, start_key
     origin = text[start_key]
     extent = text[end_key] - text[start_key]
     pieces = []
@@ -517,20 +523,9 @@ def _split_merged_reference_values(page: dict) -> None:
             re.IGNORECASE,
         )
         if testpoint_match:
-            reference, value = testpoint_match.groups()
-            reference_text = {**text, "text": reference}
-            value_text = {**text, "text": value}
-            split_fraction = len(reference) / len(original)
-            if int(round(text.get("angle", 0))) % 180 == 0:
-                split = text["x"] + (text["x1"] - text["x"]) * split_fraction
-                reference_text["x1"] = split
-                value_text["x"] = split
-            else:
-                split = text["y"] + (text["y1"] - text["y"]) * split_fraction
-                reference_text["y1"] = split
-                value_text["y"] = split
-            texts[index] = reference_text
-            additions.append(value_text)
+            pieces = _split_text_span(text, testpoint_match.groups())
+            texts[index] = pieces[0]
+            additions.extend(pieces[1:])
             continue
         match = MERGED_PASSIVE_PREFIX_RE.match(original)
         if not match:
