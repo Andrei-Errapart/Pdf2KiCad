@@ -3523,6 +3523,24 @@ def _wires_nearest_to_baseline(text: dict, wires: list[dict]) -> list[dict]:
     ]
 
 
+def _local_label_angle(text: dict, point: tuple[float, float]) -> int:
+    """The angle that has KiCad draw a label where its text is printed.
+
+    KiCad keeps a text upright, so the angle of a rotated label only tells
+    which side of its point it is on: 90 up, 270 down, 180 left and 0 right.
+    """
+    angle = int(round(text.get("angle", 0))) % 360
+    bbox = _text_bbox(text)
+    if angle in (90, 270):
+        sides = {90: point[1] - bbox["y0"], 270: bbox["y1"] - point[1]}
+    elif angle == 180:
+        sides = {180: point[0] - bbox["x0"], 0: bbox["x1"] - point[0]}
+    else:
+        return angle
+    opposite = (angle + 180) % 360
+    return opposite if sides[opposite] > sides[angle] + GEOM_TOL else angle
+
+
 def decode_local_labels(
     page: dict,
     wires: list[dict],
@@ -3585,7 +3603,7 @@ def decode_local_labels(
             {
                 "name": name,
                 "point": point,
-                "angle": int(round(text.get("angle", 0))) % 360,
+                "angle": _local_label_angle(text, point),
                 "kind": "local",
                 "text": text,
             }

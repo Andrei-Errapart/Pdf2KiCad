@@ -4950,6 +4950,49 @@ class LocalLabelTests(unittest.TestCase):
                            [self.wire_along(0, -0.7)])
         self.assert_labels([{**level, "angle": 45.0}], wires, expected)
 
+    def emitted_angle(self, label, wires):
+        (found,) = pdf2kicad.decode_local_labels(
+            {"texts": [label]}, wires, set()
+        )
+        return found["angle"]
+
+    def test_label_is_emitted_on_the_side_where_it_is_printed(self):
+        # The angle is the side of its point that KiCad draws a label on: 0 is
+        # right, 90 up, 180 left and 270 down.
+        start, length = 0.218 * 1.6, 6.0
+        end = start + length
+        across = -0.847 * 1.6
+        for angle in self.ROTATED:
+            label = self.alias("LINK_A", angle)
+            opposite = (angle + 180) % 360
+            for where, drawn, expected in (
+                ("anchor", self.wire_along(angle), angle),
+                ("across its anchor", self.wire_across(angle, 0.0), angle),
+                ("before its start",
+                 self.wire_along(angle, across, end=start), angle),
+                ("past its end",
+                 self.wire_along(angle, across, start=end), opposite),
+                ("across its end",
+                 self.wire_across(angle, end + 0.2), opposite),
+                ("corner at its end",
+                 self.wire_along(angle, -0.2, start=end - 1.0), opposite),
+                ("up to its middle", self.wire_across(
+                    angle, start + length / 2, start=across * 2), angle),
+            ):
+                with self.subTest(angle=angle, where=where):
+                    self.assertEqual(
+                        self.emitted_angle(label, [drawn]), expected
+                    )
+
+    def test_level_label_is_emitted_to_the_right_of_its_point_as_before(self):
+        end = 0.218 * 1.6 + 6.0
+        for drawn in (
+            self.wire_along(0), self.wire_along(0, -1.4, start=end),
+        ):
+            self.assertEqual(
+                self.emitted_angle(self.alias("LINK_A", 0), [drawn]), 0
+            )
+
     def test_anchor_is_that_of_the_text_in_the_pdf(self):
         # Turned about its anchor, the text is printed at each angle.
         mm = 72 / 25.4
