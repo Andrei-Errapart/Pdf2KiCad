@@ -11829,6 +11829,438 @@ class AltiumDesignatorPairingTests(unittest.TestCase):
         )
 
 
+class NeighbourDesignatorTests(unittest.TestCase):
+    """A part whose name is no designator, beside a part that has one.
+
+    Pdf2KiCad-6d4: the first took the designator of the second and kept it
+    although the pin count did not fit; the second was not recovered.
+    """
+
+    # Body, pin, wire and text.
+    COLORS = {
+        "altium": ("#0000ff", "#000000", "#000080", "#000080"),
+        None: (pdf2kicad.BODY_COLOR, pdf2kicad.PIN_COLOR,
+               pdf2kicad.WIRE_COLOR, "#000000"),
+    }
+
+    def _text(self, value, x, y, flavor="altium"):
+        return altium_text(value, x, y, x + 1.4 * len(value), y + 2.3,
+                           self.COLORS[flavor][3])
+
+    def _resistor(self, reference, value, x=100.0, y=60.0, height=1.5,
+                  flavor="altium"):
+        """A lying resistor, its names above it: lines, rectangles, texts."""
+        art, pin, _wire, _text = self.COLORS[flavor]
+        x1, y1, row = x + 7.6, y + height, y + height / 2
+        corners = [(x, y), (x1, y), (x1, y1), (x, y1), (x, y)]
+        return [
+            *(altium_line(art, *start, *end)
+              for start, end in zip(corners, corners[1:])),
+            altium_line(pin, x, row, x - 5.1, row),
+            altium_line(pin, x1, row, x1 + 5.1, row),
+        ], [], [
+            self._text(reference, x - 0.1, y - 2.8, flavor),
+            self._text(value, x + 4.0, y - 2.8, flavor),
+        ]
+
+    def _module(self, name, value, x=103.0, y=67.0, flavor="altium"):
+        """A box with four numbered pins, its name above, its value below."""
+        _art, pin, _wire, _text = self.COLORS[flavor]
+        x1, y1 = x + 5.0, y + 12.7
+        rows = [y + 2.54 * index for index in range(1, 5)]
+        lines = [altium_line(pin, x, row, x - 5.1, row) for row in rows]
+        box = {"x0": x, "y0": y, "x1": x1, "y1": y1,
+               "color": pdf2kicad.BODY_COLOR, "fill": None, "width": 0.25}
+        if flavor == "altium":
+            lines = body_fill_lines(x, y, x1, y1) + lines
+            box.update(color="#800000", width=0.042)
+        return lines, [box], [
+            *(altium_text(str(number), x + 1.5, row - 1.2, x + 2.6,
+                          row + 1.1, "#000000")
+              for number, row in enumerate(rows, 1)),
+            self._text(name, x, y - 2.5, flavor),
+            self._text(value, x - 4.0, y1 + 0.3, flavor),
+        ]
+
+    def _diode(self, reference, x, y):
+        """A lying diode, its designator above it."""
+        corners = [(x, y - 1.2), (x + 2.4, y), (x, y + 1.2), (x, y - 1.2)]
+        return [
+            *(altium_line("#0000ff", *start, *end)
+              for start, end in zip(corners, corners[1:])),
+            altium_line("#0000ff", x + 2.4, y - 1.2, x + 2.4, y + 1.2),
+            altium_line("#000000", x, y, x - 2.5, y),
+            altium_line("#000000", x + 2.4, y, x + 4.9, y),
+        ], [], [self._text(reference, x, y - 3.8)]
+
+    def _page(self, *parts, flavor="altium", **extra):
+        page = altium_page(
+            lines=[stroke for part in parts for stroke in part[0]],
+            rectangles=[box for part in parts for box in part[1]],
+            texts=[text for part in parts for text in part[2]],
+        )
+        for key, primitives in extra.items():
+            page[key] = page.get(key, []) + primitives
+        if flavor is None:
+            del page["flavor"]
+        return copy.deepcopy(page)
+
+    def _decode(self, page):
+        if page.get("flavor") == "altium":
+            return decode_altium_page(page)
+        page["decoded"] = pdf_dump.decode_page(page)
+        return pdf2kicad.decode_page(page)
+
+    def _parts(self, *parts, **extra):
+        return [
+            (part["reference"], part["value"], len(part["pins"]))
+            for part in self._decode(self._page(*parts, **extra))["components"]
+        ]
+
+    def test_unnamed_part_leaves_a_resistor_its_designator(self):
+        for flavor in self.COLORS:
+            for height in (1.5, 2.6):
+                # The higher one is as high as the body of an IC.
+                with self.subTest(flavor=flavor, height=height):
+                    resistor = self._resistor(
+                        "R41", "2.74K", y=61.5 - height, height=height,
+                        flavor=flavor,
+                    )
+                    module = self._module("GLOW", "PX-88", flavor=flavor)
+                    self.assertEqual(
+                        self._parts(resistor, module, flavor=flavor),
+                        [("R41", "2.74K", 2)],
+                    )
+
+    def test_resistor_is_on_its_nets(self):
+        wires = [(94.9, 60.75, 94.9, 69.54), (94.9, 69.54, 97.9, 69.54)]
+        semantic = self._decode(self._page(
+            self._resistor("R41", "2.74K"), self._module("GLOW", "PX-88"),
+            lines=[
+                *(altium_line("#000080", *wire) for wire in wires),
+                altium_line("#800000", 112.7, 60.75, 115.2, 60.75),
+                altium_line("#800000", 115.2, 59.5, 115.2, 62.0),
+            ],
+            texts=[altium_text("2V8", 115.6, 59.5, 120.0, 62.0, "#800000")],
+        ))
+        (resistor,) = semantic["components"]
+        self.assertEqual(
+            sorted((round(pin["hot"]["x"], 2), round(pin["hot"]["y"], 2))
+                   for pin in resistor["pins"]),
+            [(94.9, 60.75), (112.7, 60.75)],
+        )
+        self.assertEqual(
+            [(port["name"], tuple(round(at, 2) for at in port["point"]))
+             for port in semantic["power_ports"]],
+            [("2V8", (112.7, 60.75))],
+        )
+        self.assertIn(
+            (94.9, 60.75),
+            [(round(wire[end]["x"], 2), round(wire[end]["y"], 2))
+             for wire in semantic["wires"] for end in ("start", "end")],
+        )
+
+    def test_part_left_out_stays_drawn(self):
+        for flavor in self.COLORS:
+            with self.subTest(flavor=flavor):
+                resistor = self._resistor("R41", "2.74K", flavor=flavor)
+                module = self._module("GLOW", "PX-88", flavor=flavor)
+                page = self._page(resistor, module, flavor=flavor)
+                semantic = self._decode(page)
+                self.assertEqual(semantic["semantic_lines"],
+                                 set(range(len(resistor[0]))))
+                self.assertEqual(semantic["semantic_rectangles"], set())
+                self.assertEqual(
+                    sorted(text["text"] for text in page["texts"]
+                           if pdf2kicad._text_key(text)
+                           not in semantic["consumed_texts"]),
+                    ["1", "2", "3", "4", "GLOW", "PX-88"],
+                )
+
+    def test_pin_between_the_part_left_out_and_another_is_the_others(self):
+        # The pins of a header end at the body of the part.
+        resistor = self._resistor("R41", "2.74K")
+        module = self._module("GLOW", "PX-88")
+        header = {**module[1][0], "x0": 85.0, "x1": 97.9}
+        semantic = self._decode(self._page(
+            resistor, module,
+            lines=body_fill_lines(85.0, 67.0, 97.9, 79.7),
+            rectangles=[header], texts=[self._text("J6", 85.0, 64.5)],
+        ))
+        self.assertEqual(
+            [(part["reference"], len(part["pins"]))
+             for part in semantic["components"]],
+            [("J6", 4), ("R41", 2)],
+        )
+        first = len(resistor[0]) + 4
+        self.assertLessEqual(set(range(first, first + 4)),
+                             semantic["semantic_lines"])
+
+    def test_pin_names_of_the_part_left_out_are_no_values(self):
+        # The resistor's value is not printed; a pin name of the part below
+        # is the text nearest to its designator.
+        lines, rectangles, texts = self._resistor("R41", "2.74K")
+        module = self._module("GLOW", "PX-88", y=62.5)
+        module[2][4:] = [self._text("PX-88", 99.0, 75.5)]
+        self.assertEqual(
+            self._parts((lines, rectangles, texts[:1]), module,
+                        texts=[altium_text("DIN", 103.8, 63.6, 106.5, 65.9,
+                                           "#000000", font="Courier New")]),
+            [("R41", "R", 2)],
+        )
+
+    def test_port_on_a_pin_of_the_part_left_out_is_kept(self):
+        row = 67.0 + 4 * 2.54
+        semantic = self._decode(self._page(
+            self._resistor("R41", "2.74K"), self._module("GLOW", "PX-88"),
+            lines=[
+                altium_line("#800000", 97.9, row, 95.4, row),
+                altium_line("#800000", 95.4, row - 1.25, 95.4, row + 1.25),
+            ],
+            texts=[altium_text("VSS", 90.2, row - 1.25, 95.0, row + 1.25,
+                               "#800000")],
+        ))
+        self.assertEqual(
+            [(port["name"], round(port["point"][0], 1))
+             for port in semantic["power_ports"]],
+            [("VSS", 97.9)],
+        )
+
+    def test_order_of_the_drawing_does_not_matter(self):
+        parts = [self._resistor("R41", "2.74K"),
+                 self._resistor("R42", "910", x=142.0, height=2.6),
+                 self._module("GLOW", "PX-88"),
+                 self._module("SHINE", "PX-89", x=145.0),
+                 self._diode("D43", 118.0, 71.0)]
+        expected = [("D43", "D", 2), ("R41", "2.74K", 2), ("R42", "910", 2)]
+        for order in itertools.permutations(parts):
+            self.assertEqual(self._parts(*order), expected)
+
+    def test_several_unnamed_parts_beside_one_resistor(self):
+        self.assertEqual(
+            self._parts(self._module("GLOW", "PX-88", x=96.0),
+                        self._resistor("R41", "2.74K"),
+                        self._module("SHINE", "PX-88", x=108.0)),
+            [("R41", "2.74K", 2)],
+        )
+
+    def test_four_terminal_resistor_keeps_its_designator(self):
+        shunt = self._module("R41", "R005")
+        for name, neighbours in (
+            ("alone", []),
+            ("above", [self._resistor("R42", "2.74K")]),
+            # Its body is nearer to R41 than the four-terminal one.
+            ("close", [self._resistor("R42", "2.74K", x=101.0, y=62.9)]),
+            ("wide", [self._resistor("R42", "2.74K", height=2.6)]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    [part[::2] for part in self._parts(*neighbours, shunt)],
+                    [("R41", 4), *[("R42", 2)] * len(neighbours)],
+                )
+        with self.subTest("below"):
+            # R41 is printed between the two and nearer to the resistor
+            # than the resistor's own designator.
+            shunt = self._module("", "", y=45.0)
+            shunt[2][-2:] = [self._text("R41", 103.0, 58.0)]
+            resistor = self._resistor("R42", "2.74K", y=60.5)
+            resistor[2][:] = [self._text("R42", 109.0, 58.0)]
+            self.assertEqual(
+                [part[::2] for part in self._parts(resistor, shunt)],
+                [("R41", 4), ("R42", 2)],
+            )
+
+    def test_four_terminal_resistor_beside_a_nameless_part(self):
+        # A symbol without a designator stands further away from R41 or as
+        # far, or is nearer but has another number of pins than a resistor.
+        shunt = self._module("R41", "R005")
+        for at, count in (((100.0, 59.5), 6), ((100.0, 62.8), 6),
+                          ((101.0, 62.9), 5)):
+            with self.subTest(at=at):
+                lines = self._resistor("", "", *at)[0][:count]
+                self.assertEqual(
+                    [part[::2] for part in self._parts((lines, [], []),
+                                                       shunt)],
+                    [("R41", 4)],
+                )
+        with self.subTest("another part has taken R41"):
+            lines = self._resistor("", "", 100.0, 59.5)[0]
+            self.assertEqual(
+                [part[::2] for part in self._parts(
+                    (lines, [], []), shunt,
+                    self._module("GLOW", "PX-88", x=122.0),
+                )],
+                [("R41", 4), ("R41", 4)],
+            )
+
+    def test_designator_of_two_bodies_stays_with_the_nearest_that_fits(self):
+        # The resistor's body is as high as that of an IC.  The gaps are
+        # those from R41 to the resistor above it and to the part below.
+        for gaps, pins in (((0.3, 0.8), [2]), ((0.5, 0.5), [2, 4]),
+                           ((0.8, 0.3), [2, 4])):
+            with self.subTest(gaps=gaps):
+                resistor = self._resistor("R41", "2.74K", height=2.6)
+                resistor[2][:] = [self._text("R41", 103.0, 62.6 + gaps[0])]
+                below = self._module("GLOW", "PX-88",
+                                     y=64.9 + gaps[0] + gaps[1])
+                for parts in ((resistor, below), (below, resistor)):
+                    self.assertEqual(
+                        sorted(part[2] for part in self._parts(*parts)
+                               if part[0] == "R41"),
+                        pins,
+                    )
+
+    def test_far_body_loses_a_designator_to_a_resistor_between(self):
+        # Of two parts with too many pins, one is nearer to R41 than the
+        # resistor is and one is not.
+        resistor = self._resistor("R41", "2.74K", height=2.6)
+        resistor[2][:] = [self._text("R41", 103.0, 63.4)]
+        self.assertEqual(
+            sorted(part[::2] for part in self._parts(
+                resistor, self._module("GLOW", "PX-88", y=66.0),
+                self._module("SHINE", "PX-89", x=120.0, y=66.0),
+            )),
+            [("R41", 2), ("R41", 4)],
+        )
+
+    def test_bodies_that_fit_alike_share_a_designator(self):
+        # Two resistors as high as an IC, the designator of the lower one
+        # missing; and two parts with too many pins.
+        upper = self._resistor("R41", "2.74K", height=2.6)
+        lower = self._resistor("", "", y=65.0, height=2.6)
+        self.assertEqual(
+            [part[::2] for part in self._parts(upper, (*lower[:2], []))],
+            [("R41", 2), ("R41", 2)],
+        )
+        self.assertEqual(
+            [part[::2] for part in self._parts(
+                self._module("R41", "R005"),
+                self._module("GLOW", "PX-88", x=122.0),
+            )],
+            [("R41", 4), ("R41", 4)],
+        )
+
+    def test_designator_of_two_bodies_goes_to_no_third_symbol(self):
+        resistor = self._resistor("R41", "2.74K", height=2.6)
+        resistor[2][:] = [self._text("R41", 103.0, 63.4)]
+        nameless = self._resistor("", "", x=95.0, y=63.6)[0]
+        self.assertEqual(
+            sorted(part[::2] for part in self._parts(
+                resistor, self._module("GLOW", "PX-88", y=66.4),
+                (nameless, [], []),
+            )),
+            [("R41", 2), ("R41", 4)],
+        )
+
+    def test_designator_printed_twice_goes_to_one_symbol(self):
+        # Two symbols are near it; only one is its own.
+        lines, _boxes, texts = self._resistor("R41", "2.74K")
+        nameless = self._resistor("", "", y=53.5)[0]
+        self.assertEqual(
+            self._parts((lines, [], [*texts, texts[0]]), (nameless, [], []),
+                        self._module("GLOW", "PX-88")),
+            [("R41", "2.74K", 2)],
+        )
+
+    def test_marked_name_of_the_part(self):
+        # One without a number is no designator, whatever marks it.
+        for name, expected in (
+            ("GLOW", [("R41", "2.74K", 2)]),
+            ("GLOW7", [("GLOW7", "PX-88", 4), ("R41", "2.74K", 2)]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    self._parts(
+                        self._resistor("R41", "2.74K"),
+                        self._module(name, "PX-88"),
+                        component_markers=[{"text": name, "x": 102.5,
+                                            "y": 64.0, "x1": 112.0,
+                                            "y1": 67.0}],
+                    ),
+                    expected,
+                )
+
+    def test_unnamed_part_leaves_a_capacitor_its_designator(self):
+        # Plates in two pieces, each with its pin.
+        plates = [
+            altium_line("#0000ff", 104.0, 59.5, 104.0, 63.0),
+            altium_line("#0000ff", 105.0, 59.5, 105.0, 63.0),
+            altium_line("#000000", 104.0, 61.25, 100.0, 61.25),
+            altium_line("#000000", 105.0, 61.25, 109.0, 61.25),
+        ]
+        texts = [self._text("C41", 103.0, 57.0),
+                 self._text("22n", 107.5, 57.0)]
+        self.assertEqual(
+            self._parts((plates, [], texts), self._module("GLOW", "PX-88")),
+            [("C41", "22n", 2)],
+        )
+
+    def test_unnamed_part_leaves_a_testpoint_its_designator(self):
+        curves = circle_curves(104.0, 62.5, 0.5, "#0000ff", None, 0.254)
+        pin = altium_line("#000000", 104.0, 62.0, 104.0, 59.5)
+        texts = [self._text("TP41", 105.0, 61.0)]
+        self.assertEqual(
+            [(reference, pins) for reference, _value, pins in self._parts(
+                ([pin], [], texts), self._module("GLOW", "PX-88", y=68.0),
+                curves=curves,
+            )],
+            [("TP41", 1)],
+        )
+
+    def test_unnamed_part_takes_no_other_designator_instead(self):
+        # A diode's designator is the next one at hand.
+        self.assertEqual(
+            self._parts(self._resistor("R41", "2.74K"),
+                        self._module("GLOW", "PX-88"),
+                        self._diode("D43", 118.0, 71.0)),
+            [("D43", "D", 2), ("R41", "2.74K", 2)],
+        )
+
+    def test_part_with_a_designator_of_its_own_keeps_it(self):
+        # The resistor's designator is nearer to the top edge than J6 below
+        # the body.  The diode beside J6 has none, or one further away.
+        resistor = self._resistor("R41", "2.74K", y=62.0)
+        module = self._module("", "")
+        module[2][-2:] = [self._text("J6", 103.0, 80.2)]
+        diode = self._diode("D43", 109.0, 84.5)
+        self.assertEqual(
+            self._parts(resistor, module, (*diode[:2], [])),
+            [("J6", "J", 4), ("R41", "2.74K", 2)],
+        )
+        self.assertEqual(
+            self._parts(resistor, module, self._diode("D43", 118.0, 71.0)),
+            [("D43", "D", 2), ("J6", "J", 4), ("R41", "2.74K", 2)],
+        )
+
+    def test_nearer_symbol_takes_no_designator_that_fits(self):
+        # The designator is its part's own, 3 mm above it; a diode without
+        # one stands right beside it.
+        module = self._module("J6", "PX-88")
+        module[2][-2] = self._text("J6", 103.0, 61.7)
+        diode = self._diode("", 106.5, 63.0)
+        self.assertEqual(
+            [part[::2] for part in self._parts(module, (*diode[:2], []))],
+            [("J6", 4)],
+        )
+
+    def test_designator_goes_to_the_nearest_part_that_lacks_one(self):
+        # J6 names the right box, but is within reach of the left one too.
+        # Both have a resistor's designator nearer to their top edge.
+        left = self._module("GLOW", "PX-88", x=101.0, y=66.0)
+        right = self._module("", "", x=114.0)
+        right[2][-2:] = [self._text("J6", 114.0, 80.2)]
+        for number in ("R40", "R44"):
+            with self.subTest(number):
+                self.assertEqual(
+                    self._parts(self._resistor("R42", "2.74K", x=94.0),
+                                self._resistor(number, "910R0", x=113.0,
+                                               y=62.0),
+                                left, right),
+                    sorted([("J6", "J", 4), (number, "910R0", 2),
+                            ("R42", "2.74K", 2)]),
+                )
+
+
 class AltiumPinLabelTests(unittest.TestCase):
     NAMES = ("C3A", "C3B", "VIO", "D4", "D5", "NRST")
 

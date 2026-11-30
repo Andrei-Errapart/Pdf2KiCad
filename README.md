@@ -30,26 +30,28 @@ direction controls the KiCad orientation so the label body extends away from
 and attaches to its wire or bus, and the consumed PDF text/chevron is omitted
 from residual graphics. Compact filled connection dots become native KiCad
 junctions. Recovered PDF text uses its source bold/italic style and an
-Arial-compatible outline font with KiCad's font-size compensation.
-Local net labels attach through their Capture text-baseline anchor, turned with
-the text, avoiding nearby bus-entry diagonals in dense breakouts.
-Reference/value fields are paired globally across compact component banks, and
-symmetric opposed two-pin symbols omit their generated pin numbers. Diagonal
-bus breakouts become native KiCad bus entries, and Capture no-connect crosses
-become native KiCad no-connect markers. Disconnected passive strokes,
-rectangles, and curves are absorbed into their symbols; one-pin symbols also
-hide generated pin numbers. Adjacent reference/value fields coalesced into one
-PDF text span are split before recovery, values printed directly below
-rectangular IC bodies are associated with those bodies, and connector pin
-labels that resemble designators remain pins rather than becoming bodyless
-components. A designator that several bodies claim stays with one that has
-pins, or else with the nearest; the other pinless bodies, such as block-diagram
-boxes, stay graphics. A pin number is read beside its pin or, as some connector
-symbols print it, inside the body on the pin's row. A pin too short for its
-number is drawn out, unless that would change what it connects to, as when a
-label sits on its wire closer than the added length. Segmented round outlines
-used by ground points and testpoints are absorbed into their symbols instead of
-being emitted as standalone graphics.
+Arial-compatible outline font with KiCad's font-size compensation. Local net
+labels attach through their Capture text-baseline anchor, turned with the text,
+avoiding nearby bus-entry diagonals in dense breakouts. Reference/value fields
+are paired globally across compact component banks, and symmetric opposed
+two-pin symbols omit their generated pin numbers. Diagonal bus breakouts become
+native KiCad bus entries, and Capture no-connect crosses become native KiCad
+no-connect markers. Disconnected passive strokes, rectangles, and curves are
+absorbed into their symbols; one-pin symbols also hide generated pin numbers.
+Adjacent reference/value fields coalesced into one PDF text span are split
+before recovery, values printed directly below rectangular IC bodies are
+associated with those bodies, and connector pin labels that resemble
+designators remain pins rather than becoming bodyless components. A designator
+that several bodies claim stays with one that has pins, or else with the
+nearest; the other pinless bodies, such as block-diagram boxes, stay graphics.
+A body with more pins than its designator allows gives it up to a nearer symbol
+that it fits and that has none, and stays graphics unless another designator is
+at hand. A pin number is read beside its pin or, as some connector symbols
+print it, inside the body on the pin's row. A pin too short for its number is
+drawn out, unless that would change what it connects to, as when a label sits
+on its wire closer than the added length. Segmented round outlines used by
+ground points and testpoints are absorbed into their symbols instead of being
+emitted as standalone graphics.
 
 ## Altium Designer PDFs
 

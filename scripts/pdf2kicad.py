@@ -1631,8 +1631,24 @@ def _reference_matches_pin_count(reference: str, pin_count: int) -> bool:
     return True
 
 
-def _repair_mismatched_references(page: dict, components: list[dict]) -> None:
-    """Replace impossible passive references assigned to multi-pin bodies."""
+def _completes_reference(reference: str, pin_count: int) -> bool:
+    """Whether a symbol with so many pins may be all of the part.
+
+    One pin is enough only where two are too many.
+    """
+    return _reference_matches_pin_count(reference, pin_count) and (
+        pin_count >= 2
+        or (pin_count == 1 and not _reference_matches_pin_count(reference, 2))
+    )
+
+
+def _repair_mismatched_references(
+    page: dict, components: list[dict]
+) -> list[dict]:
+    """Replace impossible passive references assigned to multi-pin bodies.
+
+    Returns the bodies that had one, whether or not it was replaced.
+    """
     references = [
         text
         for text in page["texts"]
@@ -1651,6 +1667,8 @@ def _repair_mismatched_references(page: dict, components: list[dict]) -> None:
             )
         )
     }
+    mismatched = []
+    candidates = []
     for component in components:
         pin_count = len(component.get("pins", []))
         if _reference_matches_pin_count(
@@ -1658,7 +1676,7 @@ def _repair_mismatched_references(page: dict, components: list[dict]) -> None:
             pin_count,
         ):
             continue
-        candidates = []
+        mismatched.append(component)
         for text in references:
             key = _text_key(text)
             value = text.get("text", "").strip()
@@ -1672,21 +1690,27 @@ def _repair_mismatched_references(page: dict, components: list[dict]) -> None:
                 _text_bbox(text),
             )
             if distance <= 12.0:
-                candidates.append((distance, text))
-        if not candidates:
+                candidates.append((distance, text, component))
+    # The nearest of the bodies that want a designator takes it.
+    candidates.sort(
+        key=lambda item: (
+            item[0],
+            item[1].get("text", ""),
+            item[1].get("y", 0.0),
+            item[1].get("x", 0.0),
+            item[2]["bbox"]["y0"],
+            item[2]["bbox"]["x0"],
+        ),
+    )
+    replaced = set()
+    for _distance_score, replacement, component in candidates:
+        if id(component) in replaced or _text_key(replacement) in reserved:
             continue
-        _distance_score, replacement = min(
-            candidates,
-            key=lambda item: (
-                item[0],
-                item[1].get("text", ""),
-                item[1].get("y", 0.0),
-                item[1].get("x", 0.0),
-            ),
-        )
         component["reference"] = replacement["text"].strip()
         component["reference_text"] = replacement
+        replaced.add(id(component))
         reserved.add(_text_key(replacement))
+    return mismatched
 
 
 def _release_shared_references(components: list[dict]) -> None:
@@ -1697,7 +1721,8 @@ def _release_shared_references(components: list[dict]) -> None:
     neighbour's.  The designator goes to a body with pins if one claims
     it, else to the nearest claimant; the other pinless claimants lose it
     and, like any body without a designator, are dropped.  A body with
-    pins keeps its claim.
+    pins keeps its claim, unless it has too many of them and the designator
+    is nearer to one with the right number.
     """
     claims: dict[tuple, list[dict]] = {}
     for component in components:
@@ -1715,8 +1740,27 @@ def _release_shared_references(components: list[dict]) -> None:
                 _bbox_distance(component["bbox"], text_bbox),
             ),
         )
+        nearest_fit = min(
+            (
+                _bbox_distance(component["bbox"], text_bbox)
+                for component in claimants
+                if _completes_reference(
+                    component["reference"], len(component.get("pins", []))
+                )
+            ),
+            default=math.inf,
+        )
         for component in claimants:
-            if component is not owner and not component.get("pins"):
+            if component is not owner and (
+                not component.get("pins")
+                or (
+                    not _reference_matches_pin_count(
+                        component["reference"], len(component["pins"])
+                    )
+                    and nearest_fit
+                    < _bbox_distance(component["bbox"], text_bbox)
+                )
+            ):
                 component["reference"] = None
                 component["reference_text"] = None
 
@@ -2078,12 +2122,13 @@ def decode_components(page: dict) -> tuple[list[dict], set[tuple], set[int]]:
                 _text_key(reference_text),
                 reference_text,
             )
-    _repair_mismatched_references(page, known)
+    mismatched = _repair_mismatched_references(page, known)
     _release_shared_references(known)
     for component in known:
         reference_text = component.get("reference_text")
         if reference_text:
             used_texts.add(_text_key(reference_text))
+        earlier_texts = set(used_texts)
         bbox = component["bbox"]
         recovered_spacer_lines = _recover_spacer_pin(
             page,
@@ -2121,6 +2166,7 @@ def decode_components(page: dict) -> tuple[list[dict], set[tuple], set[int]]:
         component_line_indexes = component["line_indexes"]
         used_line_indexes.update(component_line_indexes)
         used_curve_indexes.update(component.get("curve_indexes", set()))
+        component["text_keys"] = used_texts - earlier_texts
 
     clusters = _geometry_clusters(
         page,
@@ -2152,17 +2198,49 @@ def decode_components(page: dict) -> tuple[list[dict], set[tuple], set[int]]:
         }
     ]
 
+    # A body that took a designator it cannot have, or the next one at hand
+    # instead, may have taken that of a symbol which is nearer to it and is
+    # left without one.
+    doubtful: dict[tuple, list[dict]] = {}
+    for component in known:
+        if component.get("reference_text"):
+            doubtful.setdefault(
+                _text_key(component["reference_text"]), []
+            ).append(component)
+    doubtful = {
+        key: bodies
+        for key, bodies in doubtful.items()
+        if all(id(body) in map(id, mismatched) for body in bodies)
+    }
+    free_count = len(reference_texts)
+    offered_texts = reference_texts + [
+        text
+        for key, text in page_texts_by_key.items()
+        if key in doubtful
+        and pdf_dump.is_reference_text(text, page.get("flavor"))
+    ]
+
     # Associate references and geometric clusters globally so dense R/C banks
     # cannot consume a neighbour's symbol just because of input ordering.
     pair_scores = []
     for cluster_index, cluster in enumerate(clusters):
-        for text_index, text in enumerate(reference_texts):
+        for text_index, text in enumerate(offered_texts):
             if not _reference_matches_pin_count(
                 text.get("text", ""),
                 len(cluster["pin_lines"]),
             ):
                 continue
             distance = _bbox_distance(cluster["bbox"], _text_bbox(text))
+            if text_index >= free_count and not (
+                _completes_reference(
+                    text.get("text", ""), len(cluster["pin_lines"])
+                )
+                and all(
+                    distance < _bbox_distance(body["bbox"], _text_bbox(text))
+                    for body in doubtful[_text_key(text)]
+                )
+            ):
+                continue
             if distance <= 6.0:
                 text_bbox = _text_bbox(text)
                 text_center = (
@@ -2194,11 +2272,22 @@ def decode_components(page: dict) -> tuple[list[dict], set[tuple], set[int]]:
                 pair_scores.append((score, cluster_index, text_index))
     paired_clusters = set()
     paired_texts = set()
-    for _score, cluster_index, text_index in _maximum_cardinality_pairs(
-        pair_scores
-    ):
+    pairs = _maximum_cardinality_pairs(
+        [item for item in pair_scores if item[2] < free_count]
+    )
+    named = {cluster_index for _score, cluster_index, _text_index in pairs}
+    pairs += _maximum_cardinality_pairs(
+        [
+            item
+            for item in pair_scores
+            if item[2] >= free_count and item[1] not in named
+        ]
+    )
+    for _score, cluster_index, text_index in pairs:
         cluster = clusters[cluster_index]
-        text = reference_texts[text_index]
+        text = offered_texts[text_index]
+        for body in doubtful.get(_text_key(text), ()):
+            body["reference"] = None
         pins = _pins_from_cluster(cluster)
         component_line_indexes = {index for index, _line in cluster["entries"]}
         component = {
@@ -2318,6 +2407,18 @@ def decode_components(page: dict) -> tuple[list[dict], set[tuple], set[int]]:
             used_texts.add(_text_key(text))
 
     known = [component for component in known if component.get("reference")]
+    # A part that lost its designator is drawn as it is printed.
+    left_out = [
+        component for component in mismatched if not component.get("reference")
+    ]
+    for component in left_out:
+        used_line_indexes -= component["line_indexes"]
+        for text in page["texts"]:
+            if _text_key(text) in component["text_keys"]:
+                text["left_out"] = True
+    if left_out:
+        for component in known:
+            used_line_indexes |= component["line_indexes"]
     for component in known:
         reference_text = component.get("reference_text") or {}
         if reference_text.get("dnp"):
@@ -4556,6 +4657,10 @@ def decode_page(page: dict) -> dict:
             for index in worksheet.get("text_indexes", [])
             if 0 <= index < len(page["texts"])
         )
+    # Not earlier: the pin names of a part left out are no part's value.
+    consumed_texts -= {
+        _text_key(text) for text in page["texts"] if text.get("left_out")
+    }
     return {
         "components": components,
         "wires": wires,

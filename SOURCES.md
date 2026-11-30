@@ -95,8 +95,8 @@ Everything not attributed below is invented:
   Altium power ports on pins of unrecovered parts";
   beads Pdf2KiCad-90z and -01x (the not-fitted R23/R24 on page 9), -9i6
   (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
-  -1ul, -7tl, -vqz, -5bh, -zqh, -rq5, -w3f, -zau, -0ly, -d2u, -g8o and
-  -a03; the design document
+  -1ul, -7tl, -vqz, -5bh, -zqh, -rq5, -w3f, -zau, -0ly, -d2u, -g8o, -a03
+  and -26t; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`.
 
 ### WeAct STM32G474 core board V10, WeAct Studio
@@ -120,7 +120,7 @@ Everything not attributed below is invented:
   texts in their boxes" and "pdf2kicad: keep the pin numbers of upright
   stock passives"; beads
   Pdf2KiCad-4ic (dual-row header numbering), -gvs, -sxq, -0yo, -xyc,
-  -vqz, -506, -9dt, -om9, -9ji, -g8o and -a03; the design document
+  -vqz, -506, -9dt, -om9, -9ji, -g8o, -a03 and -usj; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts
   quoted in `README.md`.
 
@@ -146,10 +146,11 @@ Everything not attributed below is invented:
   power port names as they are printed", "pdf2kicad: place vertical
   residual texts in their boxes", "pdf2kicad: turn Altium labels away
   from bare pins" (J2 to J5), "pdf2kicad: keep the pin numbers of
-  upright stock passives" and "pdf2kicad: keep Altium power ports on
-  pins of unrecovered parts" (R6);
+  upright stock passives", "pdf2kicad: keep Altium power ports on
+  pins of unrecovered parts" (R6) and "pdf2kicad: leave a designator to
+  the symbol it fits" (R6);
   beads Pdf2KiCad-4ba, -0yo, -vqz, -9dt, -9vk, -7o0, -bt4, -h8s, -0ly,
-  -d2u, -9ji, -g8o, -a03, -ary and -6d4; the design document
+  -d2u, -9ji, -g8o, -a03, -ary, -6d4 and -obn; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts
   quoted in `README.md`.
 
