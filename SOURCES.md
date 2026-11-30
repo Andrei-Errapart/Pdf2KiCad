@@ -66,8 +66,9 @@ Everything not attributed below is invented:
   "pdf2kicad: keep the scale of Altium sheets on every paper",
   "pdf2kicad: take an Altium power port's name from where it is printed",
   "pdf2kicad: draw power port names as they are printed", "pdf2kicad:
-  keep the pin numbers of upright stock passives" (L2) and "pdf2kicad:
-  keep Altium power ports on pins of unrecovered parts";
+  keep the pin numbers of upright stock passives" (L2), "pdf2kicad:
+  keep Altium power ports on pins of unrecovered parts" and "pdf_dump:
+  keep the pins of not-fitted Altium parts that meet" (R11 and R12);
   beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
   -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz, -5bh, -zqh, -zau,
   -t05, -0ly, -d2u and -g8o;

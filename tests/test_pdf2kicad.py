@@ -6,6 +6,7 @@ import argparse
 import copy
 import dataclasses
 import io
+import itertools
 import json
 import math
 import random
@@ -9670,6 +9671,512 @@ class AltiumNotFittedPartTests(unittest.TestCase):
                 )
                 self.assertEqual(colors[0], pdf_dump.PIN_COLOR)
                 self.assertEqual(colors[2:], [pdf_dump.BODY_COLOR] * 4)
+
+
+class AltiumNotFittedPinToPinTests(unittest.TestCase):
+    """Not-fitted parts whose pins meet, so that both ends are held."""
+
+    GRAY = "#bfbfbf"
+    NODE = (100.0, 80.0)
+    BODIES = ("box", "box, its ends in halves", "zigzag", "plates",
+              "plates on short leads", "diode", "coil")
+
+    @classmethod
+    def _body(cls, kind):
+        """``(pin length, strokes, arcs)`` of a body between the node's pin
+        and one that ends 10 mm on."""
+
+        def path(*points, closed=False):
+            points = points + points[:1] if closed else points
+            return [(*start, *end) for start, end in zip(points, points[1:])]
+
+        def both(*strokes):
+            return [*strokes, *((10.0 - u1, v1, 10.0 - u2, v2)
+                                for u1, v1, u2, v2 in strokes)]
+
+        if kind == "box":
+            return 2.5, path((2.5, -0.75), (7.5, -0.75), (7.5, 0.75),
+                             (2.5, 0.75), closed=True), []
+        if kind == "box, its ends in halves":
+            return 2.5, path((2.5, 0.0), (2.5, -1.5), (7.5, -1.5),
+                             (7.5, 0.0), (7.5, 1.5), (2.5, 1.5),
+                             closed=True), []
+        if kind == "zigzag":
+            return 2.5, path((2.5, 0.0), (2.9, -1.0), (3.7, 1.0),
+                             (4.6, -1.0), (5.4, 1.0), (6.3, -1.0),
+                             (7.1, 1.0), (7.5, 0.0)), []
+        if kind == "plates":
+            return 4.5, both((4.5, -1.75, 4.5, 1.75)), []
+        if kind == "plates on short leads":
+            return 3.75, both((4.5, -1.75, 4.5, 1.75),
+                              (3.75, 0.0, 4.5, 0.0)), []
+        if kind == "plates on long leads":
+            return 2.5, both((4.5, -1.75, 4.5, 1.75),
+                             (2.5, 0.0, 4.5, 0.0)), []
+        if kind == "diode":
+            return 3.75, [
+                *path((3.75, -1.25), (6.25, 0.0), (3.75, 1.25), closed=True),
+                (6.25, -1.25, 6.25, 1.25),
+            ], []
+        assert kind == "coil"
+        return 2.5, [], [
+            arc_points(3.125 + 1.25 * turn, 0.0, 0.625, 180, 360)
+            for turn in range(4)
+        ]
+
+    @classmethod
+    def _lines(cls, strokes, turned=()):
+        # Around the node; the strokes ``turned`` are drawn from their other
+        # end.
+        x, y = cls.NODE
+        return [
+            altium_line(cls.GRAY, *(
+                (x + x2, y + y2, x + x1, y + y1) if index in turned
+                else (x + x1, y + y1, x + x2, y + y2)
+            ))
+            for index, (x1, y1, x2, y2) in enumerate(strokes)
+        ]
+
+    @classmethod
+    def _part(cls, kind, way, inwards=False):
+        """``(pins, body strokes, body curves)`` of a part on the node,
+        whose pin there is drawn away from the body or ``inwards``."""
+        length, strokes, arcs = cls._body(kind)
+
+        def place(u, v):
+            # ``u`` runs along the part, ``v`` across it.
+            return {"left": (-u, -v), "right": (u, v),
+                    "up": (v, -u), "down": (-v, u)}[way]
+
+        pins, body = (
+            cls._lines([(*place(u1, v1), *place(u2, v2))
+                        for u1, v1, u2, v2 in drawn])
+            for drawn in (
+                [(0.0, 0.0, length, 0.0) if inwards
+                 else (length, 0.0, 0.0, 0.0),
+                 (10.0 - length, 0.0, 10.0, 0.0)],
+                strokes,
+            )
+        )
+        curves = [
+            {"color": cls.GRAY, "fill": None, "width": 0.254,
+             "points": [[cls.NODE[0] + x, cls.NODE[1] + y]
+                        for x, y in (place(u, v) for u, v in arc)]}
+            for arc in arcs
+        ]
+        return pins, body, curves
+
+    def _check(self, parts, others=(), rectangles=(), body_first=False):
+        """The pins of all ``parts`` are pins, their other strokes are not."""
+        pins = [pin for part in parts for pin in part[0]]
+        body = [stroke for part in parts for stroke in part[1]]
+        page = altium_page(
+            lines=[
+                *(
+                    line for part in parts for line in (
+                        (*part[1], *part[0]) if body_first
+                        else (*part[0], *part[1])
+                    )
+                ),
+                *others,
+            ],
+            curves=[curve for part in parts for curve in part[2]],
+            rectangles=list(rectangles),
+        )
+        pdf_dump.normalize_altium_page(page)
+        self.assertEqual([line["color"] for line in pins],
+                         [pdf_dump.PIN_COLOR] * len(pins))
+        self.assertEqual([line["color"] for line in body],
+                         [pdf_dump.BODY_COLOR] * len(body))
+
+    def test_two_resistors_that_meet_keep_two_pins_each(self):
+        # Pdf2KiCad-xhf: the two pins that meet were held at both ends and
+        # became part of the bodies, which they joined into one part; it
+        # took both far pins, and the other part had none.
+        box = [(98.5, 85.0), (101.5, 85.0), (101.5, 90.0), (98.5, 90.0),
+               (98.5, 85.0)]
+        for name, lines, texts in (
+            ("nothing", [], []),
+            ("wire", [altium_line("#000080", 100.0, 80.0, 100.0, 95.0)], []),
+            ("label", [altium_line("#000080", 100.0, 80.0, 100.0, 95.0)],
+             [altium_text("FB_TAP", 97.7, 86.0, 100.0, 94.0, "#800000",
+                          angle=90.0)]),
+            ("port", [altium_line("#800000", 100.0, 80.0, 100.0, 82.5),
+                      altium_line("#800000", 98.75, 82.5, 101.25, 82.5)],
+             [altium_text("GND", 98.0, 82.7, 102.0, 85.0, "#800000")]),
+            ("fitted part", [
+                altium_line("#000000", 100.0, 85.0, 100.0, 80.0),
+                altium_line("#000000", 100.0, 90.0, 100.0, 95.0),
+                *(altium_line("#0000ff", *start, *end)
+                  for start, end in zip(box, box[1:])),
+             ], [altium_text("R73", 102.5, 85.0, 106.0, 87.3, "#000080"),
+                 altium_text("47R", 102.5, 87.5, 106.0, 89.8, "#000080")]),
+        ):
+            with self.subTest(name):
+                left = self._part("box", "left")
+                right = self._part("box", "right")
+                page = altium_page(
+                    lines=[*left[0], *left[1], *right[0], *right[1], *lines],
+                    texts=[
+                        altium_text(text, x, 76.5, x + 3.5, 78.8, self.GRAY)
+                        for text, x in (("R71", 90.5), ("3K9", 94.5),
+                                        ("R72", 102.0), ("8K2", 106.0))
+                    ] + texts,
+                )
+                parts = {
+                    part["reference"]: part
+                    for part in decode_altium_page(page)["components"]
+                }
+                self.assertEqual(
+                    {
+                        reference: sorted(
+                            (pin["hot"]["x"], pin["hot"]["y"])
+                            for pin in part["pins"]
+                        )
+                        for reference, part in parts.items()
+                    },
+                    {
+                        "R71": [(90.0, 80.0), (100.0, 80.0)],
+                        "R72": [(100.0, 80.0), (110.0, 80.0)],
+                        **({"R73": [(100.0, 80.0), (100.0, 95.0)]}
+                           if name == "fitted part" else {}),
+                    },
+                )
+                for reference, value, indexes in (
+                    ("R71", "3K9", range(6)), ("R72", "8K2", range(6, 12)),
+                ):
+                    part = parts[reference]
+                    self.assertEqual((part["value"], part["dnp"]),
+                                     (value, True))
+                    self.assertEqual(part["line_indexes"], set(indexes))
+
+    def test_parts_meet_in_line_at_a_corner_and_in_a_t(self):
+        for ways in (("left", "right"), ("up", "down"), ("left", "down"),
+                     ("up", "right"), ("left", "right", "down"),
+                     ("up", "down", "left"),
+                     ("left", "right", "up", "down")):
+            with self.subTest(ways=ways):
+                self._check([self._part("box", way) for way in ways])
+
+    def test_bodies_of_every_kind_keep_the_pins_that_meet(self):
+        # Whichever way the pins are drawn.
+        for first, second in itertools.product(self.BODIES, repeat=2):
+            for inwards in itertools.product((False, True), repeat=2):
+                for body_first in (False, True):
+                    with self.subTest(first=first, second=second,
+                                      inwards=inwards,
+                                      body_first=body_first):
+                        self._check(
+                            [self._part(first, "up", inwards[0]),
+                             self._part(second, "down", inwards[1])],
+                            body_first=body_first,
+                        )
+
+    @classmethod
+    def _moved(cls, part, dx, dy=0.0):
+        for line in (*part[0], *part[1]):
+            for key, moved in (("x1", dx), ("x2", dx), ("y1", dy),
+                               ("y2", dy)):
+                line[key] += moved
+        return part
+
+    def test_resistors_in_a_row_keep_all_their_pins(self):
+        # Whichever of them is printed first, and whichever way their pins
+        # are drawn.
+        for starts in itertools.permutations((0.0, 10.0, 20.0)):
+            for inwards in (False, True):
+                with self.subTest(starts=starts, inwards=inwards):
+                    self._check([
+                        self._moved(self._part("box", "right", inwards),
+                                    start)
+                        for start in starts
+                    ])
+
+    def test_resistors_in_a_ring_keep_all_their_pins(self):
+        self._check([
+            self._part("box", "right"),
+            self._part("box", "down"),
+            self._moved(self._part("box", "down"), 10.0),
+            self._moved(self._part("box", "right"), 0.0, 10.0),
+        ])
+
+    def test_pin_that_meets_a_header_pin_is_a_pin_too(self):
+        # The header's body is a rectangle.
+        outline = {"x0": 90.0, "y0": 75.0, "x1": 95.0, "y1": 85.0,
+                   "color": self.GRAY, "fill": None, "width": 0.042}
+        for way in ("right", "down"):
+            with self.subTest(way):
+                pin = altium_line(self.GRAY, 95.0, 80.0, 100.0, 80.0)
+                self._check([([pin], [], []), self._part("box", way)],
+                            rectangles=[dict(outline)])
+
+    def test_pins_across_the_outline_of_their_body_meet(self):
+        # A bead drawn as a cylinder: a rectangle between two ellipses, in
+        # the middle of which the pins start.
+        outline = {"x0": 102.5, "y0": 78.75, "x1": 107.5, "y1": 81.25,
+                   "color": self.GRAY, "fill": None, "width": 0.042}
+        pins = self._lines([(2.5, 0.0, 0.0, 0.0), (7.5, 0.0, 10.0, 0.0)])
+        curves = [
+            {"color": self.GRAY, "fill": None, "width": 0.042,
+             "points": [[x, 80.0 + 1.25 * step / 8 * side]
+                        for step, x in enumerate(
+                            middle + away * math.sqrt(1 - (step / 8) ** 2)
+                            for step in range(9))]}
+            for middle in (102.5, 107.5)
+            for away in (-0.75, 0.75) for side in (-1, 1)
+        ]
+        self._check([(pins, [], curves), self._part("box", "left")],
+                    rectangles=[outline])
+
+    def test_part_with_a_single_pin_meets_another(self):
+        # A ring, a plate and a rectangle.
+        ring = {"color": self.GRAY, "fill": None, "width": 0.254,
+                "points": arc_points(103.75, 80.0, 1.25, 180, 540, 24)}
+        outline = {"x0": 102.5, "y0": 79.0, "x1": 104.5, "y1": 81.0,
+                   "color": self.GRAY, "fill": None, "width": 0.042}
+        for name, strokes, curves, rectangles in (
+            ("ring", [], [ring], []),
+            ("plate", [(2.5, -1.0, 2.5, 1.0)], [], []),
+            ("rectangle", [], [], [outline]),
+        ):
+            for turned in ((), (0,)):
+                with self.subTest(name, turned=turned):
+                    self._check(
+                        [(self._lines([(2.5, 0.0, 0.0, 0.0)], turned),
+                          self._lines(strokes), copy.deepcopy(curves)),
+                         self._part("box", "left")],
+                        rectangles=copy.deepcopy(rectangles),
+                    )
+
+    def test_pin_that_meets_only_a_fitted_pin_is_a_pin(self):
+        fitted = altium_line("#000000", 102.5, 80.0, 100.0, 80.0)
+        self._check([self._part("box", "left"), ([fitted], [], [])])
+
+    def test_pins_meet_in_the_grays_of_re_encoded_pages(self):
+        for gray in ("#bebebe", "#c0c0c0"):
+            with self.subTest(gray):
+                parts = [self._part("box", "left"),
+                         self._part("plates", "right")]
+                for line in (line for part in parts
+                             for line in (*part[0], *part[1])):
+                    line["color"] = gray
+                self._check(parts)
+
+    def test_short_pins_meet_on_a_wire(self):
+        # On a sheet left as printed, 1.27 mm pins at 0.72 of their size.
+        def resistor(side):
+            pins = [altium_line(self.GRAY, 100.0 + side * u1, 80.0,
+                                100.0 + side * u2, 80.0, 0.183)
+                    for u1, u2 in ((0.914, 0.0), (3.657, 4.571))]
+            corners = [(100.0 + side * u, 80.0 + v) for u, v in (
+                (0.914, -0.6), (3.657, -0.6), (3.657, 0.6), (0.914, 0.6),
+                (0.914, -0.6),
+            )]
+            return pins, [altium_line(self.GRAY, *start, *end, 0.183)
+                          for start, end in zip(corners, corners[1:])], []
+
+        self._check(
+            [resistor(-1), resistor(1)],
+            [altium_line("#000080", 100.0, 80.0, 100.0, 90.0, 0.183),
+             altium_line("#000080", 95.429, 80.0, 90.0, 80.0, 0.183),
+             altium_line("#000080", 104.571, 80.0, 110.0, 80.0, 0.183)],
+        )
+
+    def test_pins_meet_on_a_rescaled_page(self):
+        for scale in (0.5, 0.72, 0.9):
+            with self.subTest(scale=scale):
+                parts = [self._part("box", "left"),
+                         self._part("plates on short leads", "right")]
+                pins = [pin for part in parts for pin in part[0]]
+                body = [stroke for part in parts for stroke in part[1]]
+                page = altium_page(lines=[
+                    line for part in parts for line in (*part[0], *part[1])
+                ])
+                for line in page["lines"]:
+                    for key in ("x1", "y1", "x2", "y2", "width"):
+                        line[key] = round(line[key] * scale, 3)
+                pdf_dump.rescale_altium_page(page,
+                                             pdf_dump.PrintScale(scale))
+                pdf_dump.normalize_altium_page(page)
+                self.assertEqual([line["color"] for line in pins],
+                                 [pdf_dump.PIN_COLOR] * len(pins))
+                self.assertEqual([line["color"] for line in body],
+                                 [pdf_dump.BODY_COLOR] * len(body))
+
+    def test_leads_as_long_as_pins_are_told_from_them(self):
+        # Only pins are drawn towards the place where they meet.
+        for other in ("plates on long leads", "box", "coil"):
+            for body_first in (False, True):
+                with self.subTest(other=other, body_first=body_first):
+                    self._check([self._part("plates on long leads", "left"),
+                                 self._part(other, "right")],
+                                body_first=body_first)
+
+    def test_edges_of_a_box_stay_body_however_they_are_drawn(self):
+        # The box's pins meet those of other parts, on its edges and at its
+        # corners.
+        corners = [(2.5, 0.0), (7.5, 0.0), (7.5, 7.0), (2.5, 7.0)]
+        edges = [(*start, *end)
+                 for start, end in zip(corners, corners[1:] + corners[:1])]
+        for row in (3.0, 0.0):
+            pins = [(2.5, row, 0.0, row), (7.5, row, 10.0, row)]
+            others = [
+                (self._lines([(hot + side * 2.5, row, hot, row)]),
+                 self._lines([(hot + side * 2.5, row - 1.5,
+                               hot + side * 2.5, row + 1.5)]), [])
+                for hot, side in ((0.0, -1), (10.0, 1))
+            ]
+            for count in range(5):
+                for turned in itertools.combinations(range(4), count):
+                    with self.subTest(row=row, turned=turned):
+                        self._check(copy.deepcopy([
+                            (self._lines(pins), self._lines(edges, turned),
+                             []),
+                            *others,
+                        ]))
+
+    def test_bent_leads_of_a_transistor_stay_body(self):
+        # A MOSFET whose leads are bent and as long as pins; its drain meets
+        # a resistor's pin, or nothing.
+        pins = [(0.0, 2.5, 0.0, 0.0), (0.0, 10.0, 0.0, 12.5),
+                (-5.0, 8.0, -7.5, 8.0)]
+        leads = [
+            # The drain's, the source's, and the one that ties the middle
+            # of the channel to the source.
+            (0.0, 2.5, 0.0, 4.5), (0.0, 4.5, -2.5, 4.5),
+            (0.0, 10.0, 0.0, 8.0), (0.0, 8.0, -2.5, 8.0),
+            (-2.5, 6.25, 0.0, 6.25), (0.0, 8.0, 0.0, 6.25),
+        ]
+        # The channel in three pieces, the gate and its lead.
+        body = leads + [
+            (-2.5, 4.0, -2.5, 5.0), (-2.5, 5.8, -2.5, 6.7),
+            (-2.5, 7.5, -2.5, 8.5), (-3.0, 4.0, -3.0, 8.5),
+            (-5.0, 8.0, -3.0, 8.0),
+        ]
+        for count in range(len(leads) + 1):
+            for turned in itertools.combinations(range(len(leads)), count):
+                for others in ([self._part("box", "up")], []):
+                    with self.subTest(turned=turned, others=len(others)):
+                        self._check([
+                            (self._lines(pins), self._lines(body, turned),
+                             []),
+                            *others,
+                        ])
+
+    def test_bent_bar_of_a_diode_stays_body(self):
+        # A Schottky diode's, in one stroke or in halves; its pins meet
+        # other parts', or nothing.
+        pins = [(0.0, 0.0, -2.5, 0.0), (10.0, 0.0, 12.5, 0.0)]
+        triangle = [(2.5, 0.0, 5.0, -2.5), (5.0, -2.5, 5.0, 2.5),
+                    (5.0, 2.5, 2.5, 0.0), (0.0, 0.0, 2.5, 0.0),
+                    (5.0, 0.0, 10.0, 0.0)]
+        hooks = [(2.5, -2.5, 1.2, -2.5), (1.2, -2.5, 1.2, -2.0),
+                 (2.5, 2.5, 3.8, 2.5), (3.8, 2.5, 3.8, 2.0)]
+        for bar, turns in (
+            ([(2.5, -2.5, 2.5, 2.5)], ((), (5,), (6,), (8,), (5, 6))),
+            ([(2.5, 0.0, 2.5, -2.5), (2.5, 0.0, 2.5, 2.5)],
+             ((), (5,), (6,), (7,))),
+        ):
+            body = [*triangle, *bar, *hooks]
+            for turned in turns:
+                for others in ([self._moved(self._part("box", "left"), -2.5),
+                                self._moved(self._part("box", "right"),
+                                            12.5)], []):
+                    for body_first in (False, True):
+                        with self.subTest(bar=bar, turned=turned,
+                                          others=len(others),
+                                          body_first=body_first):
+                            self._check(
+                                [(self._lines(pins),
+                                  self._lines(body, turned), []), *others],
+                                body_first=body_first,
+                            )
+
+    def test_common_lead_of_a_resistor_network_stays_body(self):
+        # Four boxes on one lead with a pin of its own; that pin meets
+        # another part's.
+        pins, body = [(2.0, 0.0, 0.0, 0.0)], [(2.0, -3.75, 2.0, 3.75)]
+        for row in (-3.75, -1.25, 1.25, 3.75):
+            pins.append((8.0, row, 10.5, row))
+            corners = [(4.0, row - 0.6), (8.0, row - 0.6), (8.0, row + 0.6),
+                       (4.0, row + 0.6), (4.0, row - 0.6)]
+            body += [(2.0, row, 4.0, row),
+                     *((*start, *end)
+                       for start, end in zip(corners, corners[1:]))]
+        # The common lead and those of the outer boxes.
+        for count in range(4):
+            for turned in itertools.combinations((0, 1, 16), count):
+                for other in (self._part("box", "left"), ([], [], [])):
+                    with self.subTest(turned=turned, other=len(other[0])):
+                        self._check([
+                            (self._lines(pins), self._lines(body, turned),
+                             []),
+                            other,
+                        ])
+
+    def test_strokes_drawn_on_from_one_another_are_not_pins(self):
+        # The bars over the letters of a pin's name, and drawn lines.
+        for name, points in (
+            ("bars", [(60.0 - 1.5 * step, 40.0) for step in range(9)]),
+            ("square wave", [
+                (60.0, 40.0), (60.0, 42.0), (62.0, 42.0), (62.0, 40.0),
+                (64.0, 40.0), (64.0, 42.0), (66.0, 42.0), (66.0, 40.0),
+            ]),
+            ("between sloped ends", [
+                (59.0, 41.0), (60.0, 40.0), (65.0, 40.0), (65.0, 44.0),
+                (66.0, 45.0),
+            ]),
+        ):
+            with self.subTest(name):
+                strokes = [
+                    altium_line(self.GRAY, *start, *end)
+                    for start, end in zip(points, points[1:])
+                ]
+                page = altium_page(lines=strokes)
+                pdf_dump.normalize_altium_page(page)
+                self.assertEqual(
+                    [line["color"] for line in strokes[1:-1]],
+                    [pdf_dump.BODY_COLOR] * (len(strokes) - 2),
+                )
+
+    def test_only_the_ends_of_pins_meet(self):
+        # A resistor's pin ends on another part's stroke, which ends on
+        # marks elsewhere.
+        for name, *stroke in (
+            ("passing by", 0.0, 3.0, 0.0, -3.0),
+            ("sloped", 3.0, 2.0, 0.0, 0.0),
+            ("too short", 0.6, 0.0, 0.0, 0.0),
+            ("too long", 12.0, 0.0, 0.0, 0.0),
+        ):
+            with self.subTest(name):
+                pins, body, _ = self._part("box", "left")
+                marks = [
+                    (x - 0.3, y - 2.0, x + 0.3, y + 2.0)
+                    for x, y in (stroke[:2], stroke[2:]) if (x, y) != (0, 0)
+                ]
+                self._check([
+                    (pins[1:], [pins[0], *body], []),
+                    ([], self._lines([stroke, *marks]), []),
+                ])
+        with self.subTest("arc"):
+            parts = []
+            for way in ("left", "right"):
+                pins, body, _ = self._part("box", way)
+                parts.append((pins[1:], [pins[0], *body], []))
+            arc = {"color": self.GRAY, "fill": None, "width": 0.254,
+                   "points": arc_points(101.0, 80.0, 1.0, 180, 300)}
+            self._check([*parts, ([], [], [arc])])
+
+    def test_strokes_of_one_symbol_do_not_meet_as_pins(self):
+        # Two leads that end in one place, printed between others of the
+        # same symbol: a plate and its pin before them, the other after.
+        plates = [(-4.0, -1.5, -4.0, 1.5), (-1.5, 6.0, 1.5, 6.0)]
+        leads = [(-4.0, 0.0, 0.0, 0.0), (0.0, 6.0, 0.0, 0.0)]
+        for order in itertools.permutations((*plates, *leads)):
+            if order.index(leads[0]) - order.index(plates[0]) in (1, -1):
+                continue
+            with self.subTest(order=order):
+                self._check([([], self._lines(order), [])])
 
 
 class AltiumShortPinTests(unittest.TestCase):

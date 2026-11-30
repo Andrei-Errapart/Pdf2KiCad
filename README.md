@@ -93,19 +93,21 @@ residual graphics. Not-fitted variant parts print dimmed gray and are recovered
 with KiCad's native do-not-populate state; because a gray pin stub and a gray
 body edge share colour and width, a stroke counts as a pin only when one of its
 ends hangs free of the rest of the part or, on a gray rectangle body, when it
-stands on an edge and runs square away from it; the part's gray pin numbers are
-read too. A stroke shorter than 1 mm, such as a pin on a sheet printed scaled
-down and left as printed, counts as a pin only when it joins a wire or a power
-port to a symbol; on such a sheet some net labels, no-connects and small
-symbols are still missed. Multi-channel designs can print one logical
-designator on several pages; duplicates are suffixed (`R13_2`) to keep the flat
-project annotation-unique. A multi-unit part counts first and parts with pins
-come before pinless boxes in that numbering, so an overview block does not take
-a part's designator. Circles that only touch, such as test points stacked on a
-2.54 mm pitch, stay separate symbols, and an output pin drawn behind an
-inversion bubble on a slanted edge is kept, as are pins that start inside a
-symbol's outline, such as a diode's. Buses and bus entries are not yet
-recovered; per-object color overrides fall back to residual graphics.
+stands on an edge and runs square away from it; where such parts meet pin to
+pin, the strokes that end in one place and belong to different parts count as
+well; the part's gray pin numbers are read too. A stroke shorter than 1 mm,
+such as a pin on a sheet printed scaled down and left as printed, counts as a
+pin only when it joins a wire or a power port to a symbol; on such a sheet some
+net labels, no-connects and small symbols are still missed. Multi-channel
+designs can print one logical designator on several pages; duplicates are
+suffixed (`R13_2`) to keep the flat project annotation-unique. A multi-unit
+part counts first and parts with pins come before pinless boxes in that
+numbering, so an overview block does not take a part's designator. Circles that
+only touch, such as test points stacked on a 2.54 mm pitch, stay separate
+symbols, and an output pin drawn behind an inversion bubble on a slanted edge
+is kept, as are pins that start inside a symbol's outline, such as a diode's.
+Buses and bus entries are not yet recovered; per-object color overrides fall
+back to residual graphics.
 
 An Altium value is looked for beside the designator, directly below the body
 of a connector or IC (its text box may graze the body's edge), and rotated

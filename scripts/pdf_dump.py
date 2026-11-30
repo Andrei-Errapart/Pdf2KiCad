@@ -2107,8 +2107,187 @@ def _gray_line_free_ends(
     return result
 
 
+def _gray_pins_that_meet(
+    strokes: dict[int, tuple],
+    curves: list[dict],
+    outlines: list[dict],
+    stubs: set[int],
+    pin_sized: set[int],
+) -> set[int]:
+    """The gray strokes held at both ends that are pins, not body edges.
+
+    Not-fitted parts can meet pin to pin.  Strokes as long as pins then end
+    in one place, where nothing else is, and no stroke ends on them in
+    between.  Each stands on its part, where no other pin is.  But for such
+    places the parts are not connected, and as a symbol is printed in one
+    go, one part is printed after the other.
+
+    Altium draws a pin from the body outwards, so the places all strokes
+    were drawn towards come first.  Any other may lie within a symbol, where
+    a lead joins a pin or two edges join, and is taken only if each part has
+    another pin, a plate, an arc or a rectangle.
+
+    ``strokes`` are the ends of the gray strokes by line index, ``stubs``
+    those known to be pins, and ``pin_sized`` those that could be.
+    """
+    pieces = {index: [points] for index, points in strokes.items()}
+    for number, curve in enumerate(curves):
+        points = [tuple(point) for point in curve.get("points", [])]
+        if curve.get("color") in ALTIUM_DNP_DRAW_COLORS and len(points) > 1:
+            pieces["curve", number] = list(zip(points, points[1:]))
+    for number, outline in enumerate(outlines):
+        corners = [
+            (outline[x], outline[y])
+            for x, y in (("x0", "y0"), ("x1", "y0"), ("x1", "y1"),
+                         ("x0", "y1"), ("x0", "y0"))
+        ]
+        pieces["outline", number] = list(zip(corners, corners[1:]))
+    piece_ends, boxes = {}, {}
+    for piece, segments in pieces.items():
+        piece_ends[piece] = (segments[0][0], segments[-1][1])
+        xs, ys = zip(*itertools.chain.from_iterable(segments))
+        boxes[piece] = {
+            "x0": min(xs), "y0": min(ys), "x1": max(xs), "y1": max(ys),
+        }
+
+    def lies_on(point, piece):
+        return _point_in_rect_margin(*point, boxes[piece], GEOM_TOL) and any(
+            _point_segment_distance(point, *segment) <= GEOM_TOL
+            for segment in pieces[piece]
+        )
+
+    def others_at(point, piece):
+        return {
+            other for other in pieces
+            if other != piece and lies_on(point, other)
+        }
+
+    neighbours = {}
+
+    def touching(piece):
+        if piece not in neighbours:
+            neighbours[piece] = set().union(
+                *(others_at(end, piece) for end in piece_ends[piece]),
+                (
+                    other for other, ends in piece_ends.items()
+                    if other != piece
+                    and any(lies_on(end, piece) for end in ends)
+                ),
+            )
+        return neighbours[piece]
+
+    def ends_between(stroke):
+        return any(
+            lies_on(end, stroke)
+            and all(math.dist(end, own) > GEOM_TOL for own in strokes[stroke])
+            for other in touching(stroke) & strokes.keys()
+            for end in strokes[other]
+        )
+
+    # Each place as the strokes that meet there, with the end that does.
+    meetings = set()
+    for index in pin_sized - stubs:
+        for place in strokes[index]:
+            met = others_at(place, index)
+            if not met or not met <= pin_sized:
+                continue
+            meeting = frozenset(
+                (stroke, end) for stroke in (index, *met) for end in (0, 1)
+                if math.dist(strokes[stroke][end], place) <= GEOM_TOL
+            )
+            if len(meeting) == len(met) + 1 and not any(
+                ends_between(stroke) for stroke, _ in meeting
+            ):
+                meetings.add(meeting)
+
+    def joints(places):
+        # The pairs of strokes that are not connected where they meet.
+        return {
+            frozenset((first, second))
+            for meeting in places
+            for (first, _), (second, _) in itertools.combinations(meeting, 2)
+        }
+
+    def parts_at(meeting, cut):
+        # All that is connected to each stroke, by the stroke.
+        parts = {}
+        for stroke, _ in meeting:
+            part, todo = {stroke}, [stroke]
+            while todo:
+                piece = todo.pop()
+                reached = {
+                    other for other in touching(piece) - part
+                    if frozenset((piece, other)) not in cut
+                }
+                part |= reached
+                todo += reached
+            parts[stroke] = part
+        return parts
+
+    def printed_apart(parts):
+        spans = sorted(
+            (min(part & strokes.keys()), max(part & strokes.keys()))
+            for part in parts.values()
+        )
+        return all(
+            last < first for (_, last), (first, _) in itertools.pairwise(spans)
+        )
+
+    def confirmed(candidates, found):
+        # Those that remain when all of them are taken for such places.
+        while True:
+            places = found | candidates
+            pins = stubs | {stroke for place in places for stroke, _ in place}
+            cut = joints(places)
+            kept = set()
+            for meeting in candidates:
+                feet = [
+                    others_at(strokes[stroke][1 - end], stroke)
+                    for stroke, end in meeting
+                ]
+                if (
+                    all(feet)
+                    and not any(foot & pins for foot in feet)
+                    and printed_apart(parts_at(meeting, cut))
+                ):
+                    kept.add(meeting)
+            if kept == candidates:
+                return kept
+            candidates = kept
+
+    def join_parts(meeting, found):
+        parts = parts_at(meeting, joints(found | {meeting}))
+        pins = stubs | {stroke for place in found for stroke, _ in place}
+        return printed_apart(parts) and all(
+            part & pins
+            or part - strokes.keys()
+            or any(map(ends_between, part & strokes.keys()))
+            for part in parts.values()
+        )
+
+    found = confirmed(
+        {
+            meeting for meeting in meetings
+            if all(end == 1 for _, end in meeting)
+        },
+        set(),
+    )
+    while more := confirmed(
+        {
+            meeting for meeting in meetings - found
+            if join_parts(meeting, found)
+        },
+        found,
+    ):
+        found |= more
+    return {stroke for meeting in found for stroke, _ in meeting}
+
+
 def _gray_pin_stubs(
-    lines: list[dict], rectangles: list[dict], curves: list[dict]
+    lines: list[dict],
+    rectangles: list[dict],
+    curves: list[dict],
+    joining_pin_stubs: set[int],
 ) -> set[int]:
     """The gray strokes that hang off a gray body as pin stubs do.
 
@@ -2122,11 +2301,15 @@ def _gray_pin_stubs(
     running into it, across it or along its edge, is part of the body.  So
     are two strokes that run away from it to the ends of a third, the sides
     of a tab.
+
+    Where it meets other gray pins a pin has no free end;
+    _gray_pins_that_meet() finds those.
     """
     outlines = [
         rectangle
         for rectangle in rectangles
-        if rectangle.get("color") in ALTIUM_DNP_DRAW_COLORS
+        if rectangle.get("source_color", rectangle.get("color"))
+        in ALTIUM_DNP_DRAW_COLORS
     ]
     stubs = set()
     tips = {}
@@ -2162,7 +2345,20 @@ def _gray_pin_stubs(
         ]
         if all(sides):
             stubs.difference_update(*sides)
-    return stubs
+    pin_sized = {
+        index for index in free_ends
+        if _is_axis_aligned(lines[index])
+        and (
+            ALTIUM_MIN_PIN_MM <= _line_length(lines[index])
+            <= ALTIUM_MAX_PIN_MM
+            or index in joining_pin_stubs
+        )
+    }
+    stubs &= pin_sized
+    strokes = {index: _line_points(lines[index]) for index in free_ends}
+    return stubs | _gray_pins_that_meet(
+        strokes, curves, outlines, stubs, pin_sized
+    )
 
 
 # A black stroke of this length is taken for a pin whatever it touches, a
@@ -2722,9 +2918,6 @@ def normalize_altium_page(page_data: dict) -> None:
             if not line.get("width"):
                 line["width"] = 0.254
 
-    # Before a not-fitted part's body rectangle loses its gray.
-    gray_pin_stubs = _gray_pin_stubs(lines, rectangles, curves)
-
     for rectangle in rectangles:
         if rectangle.get("fill") == ALTIUM_BODY_FILL:
             _remember_color(rectangle)
@@ -2741,6 +2934,9 @@ def normalize_altium_page(page_data: dict) -> None:
             rectangle["color"] = BODY_COLOR
 
     joining_pin_stubs = _joining_pin_stubs(lines, rectangles, curves)
+    gray_pin_stubs = _gray_pin_stubs(
+        lines, rectangles, curves, joining_pin_stubs
+    )
 
     for index, line in enumerate(lines):
         color = line.get("color")
@@ -2781,16 +2977,7 @@ def normalize_altium_page(page_data: dict) -> None:
             # body edges share colour and width.
             _remember_color(line)
             line["color"] = (
-                PIN_COLOR
-                if (
-                    axis_aligned
-                    and (
-                        ALTIUM_MIN_PIN_MM <= length <= ALTIUM_MAX_PIN_MM
-                        or index in joining_pin_stubs
-                    )
-                    and index in gray_pin_stubs
-                )
-                else BODY_COLOR
+                PIN_COLOR if index in gray_pin_stubs else BODY_COLOR
             )
         elif (
             color == ALTIUM_DIMMED_ACCENT_COLOR
