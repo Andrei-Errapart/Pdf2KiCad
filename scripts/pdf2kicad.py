@@ -160,6 +160,9 @@ STANDARD_POWER_NAME_MAP = {
     name.upper(): name for name in STANDARD_POWER_NAMES
 }
 STANDARD_PASSIVE_PIN_OFFSET = 3.81
+# A capacitor's plus sign is at most this far from one of its strokes, 60 mil
+# and some rounding.
+POLARITY_MARK_REACH = 1.6
 _KICAD_STANDARD_SYMBOLS: dict[str, str] = {}
 
 
@@ -2523,12 +2526,248 @@ def _infer_passive_footprint(component: dict) -> None:
     component["footprint"] = f"{library}:{prefix}_{suffix}"
 
 
+def _plus_signs(page: dict) -> list[dict]:
+    """The plus signs of a page: two strokes that cross, or a text.
+
+    Each has its ``middle``, the ``size`` and the indexes of its strokes or
+    its ``text``.  Crossing wires are none.
+    """
+    upright: dict[tuple[int, int], list[tuple]] = {}
+    lying = []
+    for index, line in enumerate(page["lines"]):
+        if (
+            line.get("color") == WIRE_COLOR
+            or not pdf_dump._is_axis_aligned(line)
+        ):
+            continue
+        middle = (
+            (line["x1"] + line["x2"]) / 2,
+            (line["y1"] + line["y2"]) / 2,
+        )
+        stroke = (
+            index, line.get("color"), pdf_dump._line_length(line), middle
+        )
+        if abs(line["x2"] - line["x1"]) > abs(line["y2"] - line["y1"]):
+            lying.append(stroke)
+        else:
+            cell = tuple(math.floor(value / GEOM_TOL) for value in middle)
+            upright.setdefault(cell, []).append(stroke)
+    signs = []
+    for index, color, length, middle in lying:
+        column, row = (math.floor(value / GEOM_TOL) for value in middle)
+        for cell in itertools.product(
+            range(column - 1, column + 2), range(row - 1, row + 2)
+        ):
+            for other, other_color, other_length, other_middle in upright.get(
+                cell, ()
+            ):
+                shorter, longer = sorted((length, other_length))
+                if (
+                    other_color == color
+                    and shorter >= longer * 2 / 3
+                    and _distance(middle, other_middle)
+                    <= min(GEOM_TOL, shorter / 4)
+                ):
+                    signs.append({
+                        "middle": middle,
+                        "size": longer,
+                        "line_indexes": {index, other},
+                    })
+    for text in page.get("texts", []):
+        if text.get("text", "").strip() == "+":
+            bbox = _text_bbox(text)
+            signs.append({
+                "middle": (
+                    (bbox["x0"] + bbox["x1"]) / 2,
+                    (bbox["y0"] + bbox["y1"]) / 2,
+                ),
+                "size": 0.0,
+                "line_indexes": set(),
+                "text": text,
+            })
+    return signs
+
+
+def _segments(lines=(), rectangles=(), curves=()) -> list[tuple]:
+    """The straight stretches of strokes, as pairs of points."""
+    segments = [(_point(line, 1), _point(line, 2)) for line in lines]
+    for rectangle in rectangles:
+        x0, y0, x1, y1 = (rectangle[key] for key in ("x0", "y0", "x1", "y1"))
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+        segments.extend(zip(corners, corners[1:]))
+    for curve in curves:
+        points = [tuple(point) for point in curve.get("points") or []]
+        segments.extend(zip(points, points[1:]))
+    return segments
+
+
+def _extent_with_pins(component: dict) -> dict:
+    """The box around a part's body and pins."""
+    return _bbox_union(component["bbox"], *(
+        {"x0": pin[end]["x"], "y0": pin[end]["y"],
+         "x1": pin[end]["x"], "y1": pin[end]["y"]}
+        for pin in component["pins"] for end in ("hot", "other")
+    ))
+
+
+def _plate_offsets(
+    capacitor: dict, segments: list[tuple]
+) -> tuple[list[float], list[float]]:
+    """Where the ends of strokes are along a capacitor's axis.
+
+    Separately for either side of its middle, and only if the strokes there
+    reach across the axis as a plate does.
+    """
+    along, across = (
+        (0, 1) if _two_terminal_axis(capacitor) == "horizontal" else (1, 0)
+    )
+    extent = _extent_with_pins(capacitor)
+    middle = [
+        sum(pin["hot"][key] for pin in capacitor["pins"]) / 2
+        for key in ("x", "y")
+    ]
+    key, bbox = "xy"[across], capacitor["bbox"]
+    plate = min(
+        middle[across] - bbox[key + "0"], bbox[key + "1"] - middle[across]
+    )
+    sides = ([], [])
+    for segment in segments:
+        if all(_point_in_bbox(end, extent, GEOM_TOL) for end in segment):
+            for end in segment:
+                sides[end[along] > middle[along]].append(end)
+    for points in sides:
+        ways = [point[across] - middle[across] for point in points]
+        if not points or min(max(ways), -min(ways)) < plate / 2:
+            points.clear()
+    return tuple([point[along] for point in points] for points in sides)
+
+
+def _has_unlike_plates(page: dict, capacitor: dict) -> bool:
+    """Whether one plate is curved, or one filled and the other hollow."""
+    lines = [
+        line for line in page["lines"] if line.get("color") == BODY_COLOR
+    ]
+    curved = _plate_offsets(capacitor, _segments(
+        lines=[
+            line for line in lines if not pdf_dump._is_axis_aligned(line)
+        ],
+        curves=[
+            curve for curve in page.get("curves", [])
+            if curve.get("color") == BODY_COLOR
+        ],
+    ))
+    if bool(curved[0]) != bool(curved[1]):
+        return True
+
+    body_lines = capacitor.get("body_lines", [])
+    inks = {_source_color(line) for line in body_lines} - {None}
+    filled = _plate_offsets(capacitor, _segments(**{
+        kind: [
+            shape for shape in page.get(kind, []) if shape.get("fill") in inks
+        ]
+        for kind in ("lines", "rectangles")
+    }))
+    if bool(filled[0]) == bool(filled[1]):
+        return False
+    along = "x" if _two_terminal_axis(capacitor) == "horizontal" else "y"
+    edges = _plate_offsets(capacitor, _segments(
+        line for line in lines
+        if abs(line[along + "1"] - line[along + "2"]) <= GEOM_TOL / 2
+    ))
+    # A box hardly deeper than its strokes are wide looks filled.
+    depth = 1.5 * max(float(line.get("width") or 0.0) for line in body_lines)
+    return all(
+        offsets and max(offsets) - min(offsets) >= depth for offsets in edges
+    )
+
+
+def _mark_polarized_capacitors(
+    page: dict, components: list[dict], wires: list[dict]
+) -> None:
+    """Find the capacitors that show which of their ends is positive.
+
+    Such a capacitor has a plus sign, or plates that differ.  A sign is the
+    capacitor's if it is near one of its strokes and no other symbol's
+    stroke is nearer.  Nor may a wire be, unless the sign is within the
+    capacitor's own extent.
+    """
+    capacitors = [
+        component for component in components
+        if _passive_kind(component) == "C"
+        and _two_terminal_axis(component) is not None
+    ]
+    for capacitor in capacitors:
+        if _has_unlike_plates(page, capacitor):
+            capacitor["polarized"] = True
+    signs = _plus_signs(page) if capacitors else []
+    if not signs:
+        return
+    sign_strokes = {
+        ("lines", index) for sign in signs for index in sign["line_indexes"]
+    }
+    strokes = [
+        ((kind, index), segment)
+        for kind in ("lines", "rectangles", "curves")
+        for index, shape in enumerate(page.get(kind, []))
+        if shape.get("color") in (BODY_COLOR, PIN_COLOR)
+        and (kind, index) not in sign_strokes
+        for segment in _segments(**{kind: [shape]})
+    ]
+    wire_segments = [
+        tuple((wire[end]["x"], wire[end]["y"]) for end in ("start", "end"))
+        for wire in wires
+    ]
+    for capacitor in capacitors:
+        extent = _extent_with_pins(capacitor)
+        plate = min(extent["x1"] - extent["x0"], extent["y1"] - extent["y0"])
+        near = [
+            sign for sign in signs
+            if sign["size"] <= plate
+            and _point_in_bbox(sign["middle"], extent, POLARITY_MARK_REACH)
+        ]
+        if not near:
+            continue
+        own, other = [], []
+        for (kind, index), segment in strokes:
+            if index in capacitor.get(f"{kind[:-1]}_indexes", ()):
+                own.append(segment)
+            elif not all(
+                # What recovery left over of the capacitor itself.
+                _point_in_bbox(point, capacitor["bbox"], GEOM_TOL)
+                for point in segment
+            ):
+                other.append(segment)
+        for sign in near:
+            def distance(segments) -> float:
+                return min(
+                    (
+                        _point_to_segment(sign["middle"], *segment)[0]
+                        for segment in segments
+                    ),
+                    default=math.inf,
+                )
+
+            reach = distance(own)
+            if (
+                sign["size"] / 4 < reach <= POLARITY_MARK_REACH
+                and reach <= distance(other)
+                and (
+                    _point_in_bbox(sign["middle"], extent)
+                    or reach <= distance(wire_segments)
+                )
+            ):
+                capacitor["polarized"] = True
+                if "text" in sign:
+                    sign["text"]["polarity_mark"] = True
+
+
 def _can_standardize_passive(
     component: dict,
 ) -> bool:
     if (
         _passive_kind(component) is None
         or _two_terminal_axis(component) is None
+        or component.get("polarized")
     ):
         return False
     pins = component["pins"]
@@ -2702,6 +2941,7 @@ def assign_values(
                 or (text.get("color") != "#000000" and not consolas_value)
                 or reference_re.match(value)
                 or text.get("designator")
+                or text.get("polarity_mark")
             ):
                 continue
             if (
@@ -3675,6 +3915,7 @@ def decode_local_labels(
         value = text.get("text", "").strip()
         if (
             key in consumed_texts
+            or text.get("polarity_mark")
             or text.get("color") not in ("#000000", "#008000")
             or not LABEL_RE.match(value)
             or ("_" not in value and any(character.islower() for character in value))
@@ -4221,6 +4462,7 @@ def decode_net_labels_altium(
         value = text.get("text", "").strip()
         if (
             key in consumed_texts
+            or text.get("polarity_mark")
             or text.get("color") != accent
             or not ALTIUM_NET_NAME_RE.match(value)
             or len(value) > 100
@@ -4620,6 +4862,7 @@ def decode_page(page: dict) -> dict:
             consumed_texts,
             semantic_lines,
         )
+    _mark_polarized_capacitors(page, components, wires)
     assign_values(page, components, consumed_texts)
     if flavor == "altium":
         # Flat net-identifier scope: every Altium net label merges by name

@@ -128,8 +128,9 @@ standard `Device:R`, `Device:C`, `Device:L`, and `Device:FerriteBead` symbols.
 Each required library definition is embedded once per sheet and shared by all
 matching instances. Four-pin filters, nonstandard pin-number pairs, and other
 multi-terminal magnetics are deliberately left unchanged. So are units of a
-multi-unit part, and a part whose standard symbol, whose pins are 7.62 mm
-apart, would touch another net.
+multi-unit part, capacitors that show their polarity (by a plus sign, by one
+curved plate, or by a filled plate beside a hollow one), and a part whose
+standard symbol, whose pins are 7.62 mm apart, would touch another net.
 
 ## Usage
 

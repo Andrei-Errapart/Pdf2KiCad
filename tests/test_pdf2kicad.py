@@ -1173,6 +1173,516 @@ class StandardPassiveConnectionTests(unittest.TestCase):
         )
 
 
+class CapacitorDrawing:
+    """A drawn page of capacitors, and what it should look like in KiCad.
+
+    ``strokes`` has the ends of all its strokes but pins and wires, ``nets``
+    what its named wires connect, as ``kicad_connections`` gives it.
+    """
+
+    WAYS = {"left": (-1, 0), "up": (0, -1), "right": (1, 0), "down": (0, 1)}
+    # Half the width of a plate and of the gap between two, and how far from
+    # the middle the pins end.
+    PLATE, GAP, PIN = 1.8, 0.5, 5.0
+    # How thick the plates are that are drawn as boxes, and their fills.
+    BOXES = {"hollow": (0.5, None), "filled": (0.5, True),
+             "slim": (0.2, None), "solid": (0.2, True),
+             "white": (0.5, "#ffffff")}
+
+    def __init__(self, flavor):
+        self.flavor = flavor
+        self.altium = flavor == "altium"
+        self.document = fitz.open()
+        self.sheet = synthetic._Sheet(self.document)
+        self.body, self.pin, self.wire, self.ink, self.font, self.width = (
+            (synthetic.ALTIUM_GRAPHIC, synthetic.BLACK,
+             synthetic.ALTIUM_WIRE, synthetic.ALTIUM_TEXT, "tiro", 0.254)
+            if self.altium else
+            (synthetic.ORCAD_BODY, synthetic.ORCAD_PIN,
+             synthetic.ORCAD_WIRE, synthetic.BLACK, "helv", 0.15)
+        )
+        self.strokes, self.nets = [], set()
+
+    def line(self, *points, color=None):
+        self.sheet.lines(color or self.body, points, self.width)
+        if color != self.wire:
+            self.strokes += zip(points, points[1:])
+
+    def text(self, value, x, y, color=None):
+        self.sheet.text_at(value, x, y, 1.6, color or self.ink, self.font,
+                           align="center", valign="middle")
+
+    def plus(self, x, y, arm=0.4, color=None):
+        self.line((x - arm, y), (x + arm, y), color=color)
+        self.line((x, y - arm), (x, y + arm), color=color)
+
+    def capacitor(self, reference, middle, way="right",
+                  plates=("line", "line"), beside=5.5, wires=True):
+        """Draw a capacitor and return its ``place(u, v)``.
+
+        ``u`` runs from its middle the given way, where the first plate is,
+        and ``v`` across.  The texts of an upright one are ``beside`` it.
+        """
+        dx, dy = self.WAYS[way]
+
+        def place(u, v=0.0):
+            return (round(middle[0] + dx * u - dy * v, 3),
+                    round(middle[1] + dy * u + dx * v, 3))
+
+        ends = [place(self.PIN), place(-self.PIN)]
+        for side, plate, end in zip((1, -1), plates, ends):
+            back = lead = self.plate(place, side, plate)
+            # An Altium pin ends on a lead that is drawn as part of the body.
+            if self.altium and abs(back) < 1.0:
+                lead = side * 1.3
+                self.line(place(lead), place(back))
+            self.sheet.line(self.pin, *end, *place(lead), self.width)
+            if not wires:
+                continue
+            points = [end, place(side * (self.PIN + 5.0))]
+            if dy:
+                points.append((points[-1][0] + 12.0, points[-1][1]))
+            self.line(*points, color=self.wire)
+            name = f"SYN_{reference}{'AB'[side < 0]}"
+            label = (
+                synthetic._altium_net_label if self.altium
+                else synthetic._orcad_label
+            )
+            label(self.sheet, name,
+                  min(x for x, _y in points[-2:]) + 1.0, points[-1][1])
+            self.nets.add(frozenset({
+                (reference, 1, sorted(ends).index(end)), ("name", name),
+            }))
+        for text, row in ((reference, -1), ("4u7", 1)):
+            if dy:
+                self.text(text, middle[0] + beside, middle[1] + 1.2 * row)
+            else:
+                self.text(text, middle[0], middle[1] + 4.0 * row)
+        return place
+
+    def plate(self, place, side, plate):
+        """Draw a plate and return how far from the middle its back is."""
+        near = back = side * self.GAP
+        half = self.PLATE
+        if plate in ("line", "short"):
+            half /= 2 if plate == "short" else 1
+            self.line(place(near, -half), place(near, half))
+        elif plate == "bent":
+            self.line(*(
+                place(near + side * u, v)
+                for u, v in ((0.6, -1.8), (0.2, -1.2), (0.0, -0.4),
+                             (0.0, 0.4), (0.2, 1.2), (0.6, 1.8))
+            ))
+        elif plate == "curved":
+            points = [place(near + side * u, v)
+                      for u, v in ((0.6, -1.8), (-0.2, -0.6),
+                                   (-0.2, 0.6), (0.6, 1.8))]
+            shape = self.sheet.page.new_shape()
+            shape.draw_bezier(*(self.sheet._point(*p) for p in points))
+            shape.finish(color=synthetic._rgb(self.body), closePath=False,
+                         width=self.sheet._length(self.width))
+            shape.commit()
+            self.strokes.append((points[0], points[-1]))
+        else:
+            thick, fill = self.BOXES[plate]
+            back += side * thick
+            corners = [place(u, v) for u, v in (
+                (near, -half), (near, half), (back, half), (back, -half),
+                (near, -half),
+            )]
+            self.line(*corners)
+            if fill:
+                # The edges of a fill are emitted once more.
+                del self.strokes[-4:]
+                fill = self.body if fill is True else fill
+                if self.altium:
+                    xs, ys = zip(*corners)
+                    self.sheet.rect(min(xs), min(ys), max(xs), max(ys),
+                                    fill=fill)
+                else:
+                    self.sheet.polygon(corners, None, fill, 0)
+        return back
+
+    def convert(self, rcl):
+        files, summary = pdf2kicad.convert_pdf_bytes(
+            self.document.tobytes(no_new_id=True), "capacitors.pdf",
+            flavor=self.flavor, paper="A4", use_kicad_rcl=rcl,
+        )
+        (page,) = summary["pages"]
+        return synthetic_checks.read_sheet(
+            page["sheet_file"], files[page["sheet_file"]]
+        )
+
+
+class PolarizedCapacitorTests(unittest.TestCase):
+    """--kicad-rcl leaves a capacitor that shows its polarity as drawn."""
+
+    FLAVORS = ("orcad", "altium")
+    REFERENCES = ["C1", "C2", "C3", "C4"]
+    # Above the positive plate, on either side of the lead and so near that
+    # a stroke touches the body; beside the pin, and where it meets its
+    # wire; beside the plate's end.
+    MARKS = ((1.4, 1.1), (1.4, -1.1), (1.0, 1.0), (3.5, 1.0), (4.5, 0.9),
+             (0.5, 2.6))
+
+    @staticmethod
+    def drawn_strokes(sheet):
+        """The ends of every stroke of the sheet and of the symbols on it."""
+        root = synthetic_checks.parse_sexpr(sheet.text)
+        children, child = synthetic_checks.children, synthetic_checks.child
+
+        def ends(stroke, x=0.0, y=0.0, up=1):
+            points = children(child(stroke, "pts"), "xy")
+            return [
+                (x + float(px), y + up * float(py))
+                for _xy, px, py in (points[0], points[-1])
+            ]
+
+        strokes = [ends(stroke) for stroke in children(root, "polyline")]
+        bodies = {
+            symbol[1]: [stroke for unit in children(symbol, "symbol")
+                        for stroke in children(unit, "polyline")]
+            for symbol in children(child(root, "lib_symbols"), "symbol")
+        }
+        for symbol in children(root, "symbol"):
+            x, y, _angle = synthetic_checks._at(symbol)
+            strokes += [ends(stroke, x, y, -1)
+                        for stroke in bodies[child(symbol, "lib_id")[1]]]
+        return strokes
+
+    def assert_drawn_once(self, drawing, sheet):
+        """Every stroke of the drawing is on the sheet, at its place."""
+        def same(drawn, emitted):
+            # The sheet is moved by a step of the grid, and coordinates from
+            # an Altium page are rounded to 0.05 mm.
+            return all(
+                abs(a - 2.54 - b) <= 0.06 for a, b in zip(drawn, emitted)
+            )
+
+        emitted = self.drawn_strokes(sheet)
+        for start, end in drawing.strokes:
+            places = [
+                first for first, second in emitted
+                if same(start, first) and same(end, second)
+                or same(start, second) and same(end, first)
+            ]
+            self.assertEqual(len(places), 1, (start, end))
+
+    def assert_kept(self, drawing, kept, replaced=()):
+        """With --kicad-rcl only ``replaced`` get a stock symbol, no pin
+        number and no net changes, and the rest looks as drawn."""
+        sheets = [drawing.convert(rcl) for rcl in (False, True)]
+        for sheet in sheets:
+            self.assertEqual(kicad_connections(sheet), drawing.nets)
+        symbols = [
+            {symbol["reference"]: symbol for symbol in sheet.symbols}
+            for sheet in sheets
+        ]
+        self.assertEqual(
+            {reference for reference, symbol in symbols[1].items()
+             if symbol["lib_id"].startswith("Device:")},
+            set(replaced),
+        )
+        for reference in kept:
+            self.assertEqual(symbols[0][reference]["pins"],
+                             symbols[1][reference]["pins"])
+        for sheet in sheets[:1] if replaced else sheets:
+            self.assert_drawn_once(drawing, sheet)
+        return sheets
+
+    def four_ways(self, flavor, plates=("line", "line")):
+        """A drawing of a capacitor each way, and their places."""
+        drawing = CapacitorDrawing(flavor)
+        return drawing, [
+            drawing.capacitor(
+                reference, (12.7 * (4 + 5 * index), 63.5), way, plates
+            )
+            for index, (reference, way) in enumerate(
+                zip(self.REFERENCES, drawing.WAYS)
+            )
+        ]
+
+    def test_plus_of_strokes_keeps_the_capacitor(self):
+        for flavor, mark in itertools.product(self.FLAVORS, self.MARKS):
+            with self.subTest(flavor=flavor, mark=mark):
+                drawing, places = self.four_ways(flavor)
+                for place in places:
+                    drawing.plus(*place(*mark))
+                self.assert_kept(drawing, self.REFERENCES)
+
+    def test_strokes_of_a_plus_need_not_cross_in_their_middles(self):
+        for flavor in self.FLAVORS:
+            with self.subTest(flavor=flavor):
+                drawing, places = self.four_ways(flavor)
+                for place in places:
+                    x, y = place(1.5, 1.2)
+                    drawing.line((x - 0.4, y), (x + 0.4, y))
+                    drawing.line((x + 0.1, y - 0.5), (x + 0.1, y + 0.3))
+                self.assert_kept(drawing, self.REFERENCES)
+
+    def test_plus_beside_a_rail_keeps_the_capacitor(self):
+        # A wire on the pin's end is nearer than the pin.
+        for flavor, kind in itertools.product(
+            self.FLAVORS, ("strokes", "text")
+        ):
+            with self.subTest(flavor=flavor, kind=kind):
+                drawing, places = self.four_ways(flavor)
+                for place in places:
+                    for side in (-6.0, 6.0):
+                        drawing.line(place(5.0, side), place(5.0),
+                                     color=drawing.wire)
+                    if kind == "text":
+                        drawing.text("+", *place(4.4, 1.0))
+                    else:
+                        drawing.plus(*place(4.4, 1.0))
+                self.assert_kept(drawing, self.REFERENCES)
+
+    def test_plus_beside_what_recovery_leaves_of_a_plate(self):
+        # The ends of such a plate are no strokes of the symbol.
+        drawing, places = self.four_ways("altium", ("solid", "solid"))
+        for place in places:
+            drawing.plus(*place(0.6, 2.6))
+        self.assert_kept(drawing, self.REFERENCES)
+
+    def test_plus_of_another_color_keeps_the_capacitor(self):
+        # Black strokes of a millimetre or more are taken for Altium pins.
+        for flavor, arm, color in itertools.product(
+            self.FLAVORS, (0.4, 0.6), ("#000000", "#ff0000")
+        ):
+            with self.subTest(flavor=flavor, arm=arm, color=color):
+                drawing, places = self.four_ways(flavor)
+                for place in places:
+                    drawing.plus(*place(2.3, 1.2), arm, color)
+                self.assert_kept(drawing, self.REFERENCES)
+
+    def test_plus_text_keeps_the_capacitor(self):
+        # It names no net, not even where it stands on a wire.
+        for flavor, mark, color in itertools.product(
+            self.FLAVORS, self.MARKS, (None, "#800000")
+        ):
+            with self.subTest(flavor=flavor, mark=mark, color=color):
+                drawing, places = self.four_ways(flavor)
+                for place in places:
+                    drawing.text("+", *place(*mark), color)
+                for sheet in self.assert_kept(drawing, self.REFERENCES):
+                    root = synthetic_checks.parse_sexpr(sheet.text)
+                    drawn = [
+                        synthetic_checks._at(text)[:2]
+                        for text in synthetic_checks.children(root, "text")
+                        if text[1] == "+"
+                    ]
+                    self.assertEqual(len(drawn), len(places))
+                    for x, y in (place(*mark) for place in places):
+                        self.assertLess(
+                            min(math.dist((x - 2.54, y - 2.54), at)
+                                for at in drawn),
+                            1.5,
+                        )
+
+    def test_plus_text_is_no_value_of_another_part(self):
+        for flavor in self.FLAVORS:
+            with self.subTest(flavor=flavor):
+                drawing = CapacitorDrawing(flavor)
+                place = drawing.capacitor("C1", (63.5, 63.5), "up")
+                drawing.text("+", *place(1.4, -1.1))
+                (synthetic._altium_box if drawing.altium
+                 else synthetic._orcad_box)(
+                    drawing.sheet, "U1", "", (55.5, 62.5, 60.0, 72.5),
+                    [("1", "OUT", (50.5, 67.0))],
+                )
+                for rcl in (False, True):
+                    sheet = drawing.convert(rcl)
+                    self.assertIn(("U1", "U"), {
+                        (symbol["reference"], symbol["value"])
+                        for symbol in sheet.symbols
+                    })
+
+    def test_plus_beside_another_passive_keeps_none(self):
+        for flavor in self.FLAVORS:
+            with self.subTest(flavor=flavor):
+                drawing = CapacitorDrawing(flavor)
+                place = drawing.capacitor("R1", (63.5, 63.5))
+                drawing.plus(*place(1.4, 1.1))
+                self.assert_kept(drawing, (), ("R1",))
+
+    def test_curved_plate_keeps_the_capacitor(self):
+        for flavor, curved in (
+            ("orcad", "bent"), ("altium", "bent"), ("altium", "curved")
+        ):
+            for plates in (("line", curved), (curved, "line")):
+                with self.subTest(flavor=flavor, plates=plates):
+                    drawing, _places = self.four_ways(flavor, plates)
+                    self.assert_kept(drawing, self.REFERENCES)
+
+    def test_filled_plate_beside_a_hollow_one_keeps_the_capacitor(self):
+        for flavor, plates in itertools.product(
+            self.FLAVORS, (("hollow", "filled"), ("filled", "hollow"))
+        ):
+            with self.subTest(flavor=flavor, plates=plates):
+                drawing, _places = self.four_ways(flavor, plates)
+                self.assert_kept(drawing, self.REFERENCES)
+
+    def test_capacitor_whose_plates_are_alike_is_replaced(self):
+        for flavor, plate in itertools.product(self.FLAVORS, (
+            "line", "bent", "curved", "hollow", "filled", "solid",
+        )):
+            if (flavor, plate) == ("orcad", "curved"):
+                # It would have a single pin.
+                continue
+            with self.subTest(flavor=flavor, plate=plate):
+                drawing, _places = self.four_ways(flavor, (plate, plate))
+                self.assert_kept(drawing, (), self.REFERENCES)
+
+    def test_capacitor_whose_plates_look_alike_is_replaced(self):
+        for flavor, plates in (
+            ("orcad", ("hollow", "white")), ("orcad", ("white", "hollow")),
+            # The strokes of the hollow plate cover it.
+            ("altium", ("slim", "solid")), ("altium", ("solid", "slim")),
+            ("altium", ("line", "solid")), ("altium", ("solid", "line")),
+        ):
+            with self.subTest(flavor=flavor, plates=plates):
+                drawing, _places = self.four_ways(flavor, plates)
+                self.assert_kept(drawing, (), self.REFERENCES)
+
+    def test_sloped_strokes_that_are_no_plate_keep_no_capacitor(self):
+        # The arrow of a variable capacitor, and what touches a plate's end.
+        for flavor, shape in itertools.product(self.FLAVORS, (
+            [(-1.4, -1.6), (1.4, 1.6), (0.9, 1.5), (1.4, 1.6), (1.3, 1.1)],
+            [(0.6, 1.8), (1.1, 1.2), (1.2, 0.4)],
+        )):
+            with self.subTest(flavor=flavor, shape=shape):
+                drawing, places = self.four_ways(flavor)
+                for place in places:
+                    for start, end in zip(shape, shape[1:]):
+                        drawing.sheet.line(drawing.body, *place(*start),
+                                           *place(*end), drawing.width)
+                self.assert_kept(drawing, (), self.REFERENCES)
+
+    def check_neighbor(self, flavor, draw, kept=()):
+        """Draw C1, whose upper plate ends at (65.3, 63.0), and what stands
+        beside it; C1 is replaced."""
+        drawing = CapacitorDrawing(flavor)
+        drawing.capacitor("C1", (63.5, 63.5), "up", beside=-5.5, wires=False)
+        draw(drawing)
+        sheets = [drawing.convert(rcl) for rcl in (False, True)]
+        self.assertEqual(*map(kicad_connections, sheets))
+        self.assertEqual(
+            {symbol["reference"] for symbol in sheets[1].symbols
+             if symbol["lib_id"] == "Device:C"},
+            {"C1"},
+        )
+        self.assertLessEqual(
+            set(kept), {symbol["reference"] for symbol in sheets[1].symbols}
+        )
+
+    def test_plus_sign_of_a_neighbor_keeps_no_capacitor(self):
+        def battery(drawing):
+            place = drawing.capacitor("BT1", (67.6, 63.5), "up",
+                                      ("line", "short"), wires=False)
+            return place(1.3, -1.2)
+
+        def capacitor(drawing):
+            place = drawing.capacitor("C2", (67.6, 63.5), "up", wires=False)
+            return place(1.3, -1.2)
+
+        def box(drawing):
+            (synthetic._altium_box if drawing.altium
+             else synthetic._orcad_box)(
+                drawing.sheet, "U1", "SYN", (66.0, 58.0, 76.0, 70.0),
+                [("1", "OUT", (80.0, 64.0))],
+            )
+            return 66.7, 63.0
+
+        def amplifier(drawing):
+            # C1's lower pin is on the input.
+            drawing.sheet.line(drawing.pin, 63.5, 68.5, 63.5, 69.7,
+                               drawing.width)
+            drawing.line((60.0, 69.7), (67.0, 69.7), (63.5, 76.0),
+                         (60.0, 69.7))
+            drawing.text("U1", 70.0, 72.0)
+            return 64.0, 70.4
+
+        def meter(drawing):
+            drawing.sheet.circle(67.6, 63.0, 1.8, drawing.body,
+                                 width=drawing.width)
+            return 66.6, 63.0
+
+        def wire(drawing):
+            drawing.line((67.1, 50.0), (67.1, 76.0), color=drawing.wire)
+            return 66.5, 63.0
+
+        for flavor, (neighbor, kept), kind in itertools.product(
+            self.FLAVORS,
+            ((battery, ()), (capacitor, ("C2",)), (box, ("U1",)),
+             (amplifier, ()), (meter, ()), (wire, ())),
+            ("strokes", "text"),
+        ):
+            def draw(drawing):
+                x, y = neighbor(drawing)
+                if kind == "text":
+                    drawing.text("+", x, y)
+                else:
+                    drawing.plus(x, y, 0.3)
+
+            with self.subTest(flavor=flavor, kind=kind,
+                              neighbor=neighbor.__name__):
+                self.check_neighbor(flavor, draw, kept)
+
+    def test_other_crossing_strokes_keep_no_capacitor(self):
+        def junction(drawing):
+            drawing.line((66.5, 50.0), (66.5, 63.0), (66.5, 76.0),
+                         color=drawing.wire)
+            drawing.line((66.5, 63.0), (80.0, 63.0), color=drawing.wire)
+            drawing.plus(66.5, 63.0, color="#ff0000")
+
+        def junction_on_pin(drawing):
+            drawing.plus(63.5, 58.5, color="#ff0000")
+
+        def no_connect(drawing):
+            (synthetic._altium_no_erc if drawing.altium
+             else synthetic._orcad_no_connect)(drawing.sheet, 66.5, 62.6)
+
+        def crossing_wires(drawing):
+            drawing.plus(64.7, 61.6, 0.6, color=drawing.wire)
+
+        def far_plus(drawing):
+            drawing.plus(66.7, 61.6)
+
+        def large_plus(drawing):
+            drawing.plus(66.3, 62.2, 2.2, color="#ff0000")
+
+        def unlike_strokes(drawing):
+            drawing.line((65.9, 62.6), (67.1, 62.6))
+            drawing.line((66.5, 62.3), (66.5, 62.9))
+
+        def tee(drawing):
+            drawing.line((66.1, 62.6), (66.9, 62.6))
+            drawing.line((66.5, 62.6), (66.5, 63.4))
+
+        def small_tee(drawing):
+            drawing.line((66.35, 62.6), (66.65, 62.6))
+            drawing.line((66.5, 62.6), (66.5, 62.9))
+
+        def tilted_plus(drawing):
+            drawing.line((66.1, 62.5), (66.9, 62.7))
+            drawing.line((66.6, 62.2), (66.4, 63.0))
+
+        def two_colors(drawing):
+            drawing.line((66.1, 62.6), (66.9, 62.6), color="#ff0000")
+            drawing.line((66.5, 62.2), (66.5, 63.0), color="#008000")
+
+        def minus(drawing):
+            drawing.text("-", 66.5, 62.6)
+
+        for flavor, draw in itertools.product(self.FLAVORS, (
+            junction, junction_on_pin, no_connect, crossing_wires, far_plus,
+            large_plus, unlike_strokes, tee, small_tee, tilted_plus,
+            two_colors, minus,
+        )):
+            with self.subTest(flavor=flavor, drawn=draw.__name__):
+                self.check_neighbor(flavor, draw)
+
+
 class LengthenedPinConnectionTests(unittest.TestCase):
     """A pin drawn out to fit its number must connect as it was drawn."""
 
