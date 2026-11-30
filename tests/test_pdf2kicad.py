@@ -655,7 +655,43 @@ class StandardPassiveConnectionTests(unittest.TestCase):
             sorted(kept),
         )
         self.assertEqual(kicad_connections(sheet), kicad_connections(plain))
+        # That does not tell the numbers of a part's pins, which must stay too.
+        numbered = LengthenedPinConnectionTests.connections
+        self.assertEqual(numbered(sheet), numbered(plain))
         return sheet
+
+    def test_pins_keep_their_numbers_in_every_orientation(self):
+        # Where kicad-cli 10.0.8 has pin 1 of each Device symbol, by its angle.
+        sides = {0: (0, -1), 90: (-1, 0), 180: (0, 1), 270: (1, 0)}
+        for kind, lib_id in pdf2kicad.STANDARD_PASSIVE_LIB_IDS.items():
+            reference = f"{kind}5"
+            # Pins closer together than the stock symbol's, as far apart and
+            # further apart.
+            for reach in (1.25, 3.81, 5.08):
+                for angle, (dx, dy) in sides.items():
+                    first, second, end1, end2 = (
+                        (round(60.0 + dx * d, 2), round(50.0 + dy * d, 2))
+                        for d in (reach, -reach, 10.0, -10.0)
+                    )
+                    with self.subTest(lib_id, reach=reach, angle=angle):
+                        sheet = self.assert_same_connections(
+                            [self.part(reference, first, second)],
+                            [wire(*first, *end1), wire(*second, *end2)],
+                            global_labels=[self.label("NET_A", *end1),
+                                           self.label("NET_B", *end2)],
+                        )
+                        self.assertEqual(synthetic_checks.netlist([sheet]), {
+                            frozenset({(reference, "1")}): {"NET_A"},
+                            frozenset({(reference, "2")}): {"NET_B"},
+                        })
+                        self.assertEqual(
+                            re.findall(
+                                r'\(lib_id "(Device:\w+)"\)\s+'
+                                r"\(at \S+ \S+ (\d+)\)",
+                                sheet.text,
+                            ),
+                            [(lib_id, str(angle))],
+                        )
 
     def test_pins_meet_their_wires_for_every_span_and_orientation(self):
         spans = (2.5, 3.7, 3.75, 5.05, 5.1, 5.95, 7.6, 7.65, 10.15, 10.2,

@@ -2454,11 +2454,13 @@ def _configure_standard_passive(
         (pin1["hot"]["x"] + pin2["hot"]["x"]) / 2,
         (pin1["hot"]["y"] + pin2["hot"]["y"]) / 2,
     )
+    # Pin 1 of a Device symbol is on top, and KiCad turns it counterclockwise.
+    # On a page y grows downwards.
     if axis == "horizontal":
         angle = 90 if pin1["hot"]["x"] < pin2["hot"]["x"] else 270
         coordinate = "x"
     else:
-        angle = 0 if pin1["hot"]["y"] > pin2["hot"]["y"] else 180
+        angle = 0 if pin1["hot"]["y"] < pin2["hot"]["y"] else 180
         coordinate = "y"
     # KiCad draws the pins a fixed distance from the symbol's position as
     # emitted, that is, rounded.  Rounded by itself, a hotpoint, and the wire

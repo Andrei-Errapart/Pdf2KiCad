@@ -64,8 +64,9 @@ Everything not attributed below is invented:
   take Altium designators off the prefix list" (JB1, LOGO1 and RoHS1),
   "pdf2kicad: keep passives connected with --kicad-rcl" (PROG_B),
   "pdf2kicad: keep the scale of Altium sheets on every paper",
-  "pdf2kicad: take an Altium power port's name from where it is printed"
-  and "pdf2kicad: draw power port names as they are printed";
+  "pdf2kicad: take an Altium power port's name from where it is printed",
+  "pdf2kicad: draw power port names as they are printed" and "pdf2kicad:
+  keep the pin numbers of upright stock passives" (L2);
   beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
   -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz, -5bh, -zqh, -zau,
   -t05, -0ly, -d2u and -g8o;
@@ -86,8 +87,9 @@ Everything not attributed below is invented:
   "pdf2kicad: take Altium designators off the prefix list" (JB1 and
   LOGO1), "pdf2kicad: keep passives connected with --kicad-rcl",
   "pdf2kicad: keep the scale of Altium sheets on every paper",
-  "pdf2kicad: draw power port names as they are printed" and "pdf2kicad:
-  place vertical residual texts in their boxes";
+  "pdf2kicad: draw power port names as they are printed", "pdf2kicad:
+  place vertical residual texts in their boxes" and "pdf2kicad: keep the
+  pin numbers of upright stock passives" (L2);
   beads Pdf2KiCad-90z and -01x (the not-fitted R23/R24 on page 9), -9i6
   (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
   -1ul, -7tl, -vqz, -5bh, -zqh, -rq5, -w3f, -zau, -0ly, -d2u, -g8o and
@@ -111,8 +113,9 @@ Everything not attributed below is invented:
   passives connected with --kicad-rcl", "pdf2kicad: keep both pins of
   crystals drawn in separate pieces" (X1), "pdf2kicad: keep lengthened
   pins on their nets" (P1, P2 and J1), "pdf2kicad: draw power port
-  names as they are printed" and "pdf2kicad: place vertical residual
-  texts in their boxes"; beads
+  names as they are printed", "pdf2kicad: place vertical residual
+  texts in their boxes" and "pdf2kicad: keep the pin numbers of upright
+  stock passives"; beads
   Pdf2KiCad-4ic (dual-row header numbering), -gvs, -sxq, -0yo, -xyc,
   -vqz, -506, -9dt, -om9, -9ji, -g8o and -a03; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts
@@ -138,8 +141,9 @@ Everything not attributed below is invented:
   take Altium junction dots in the accent color" (D1.1), "pdf2kicad:
   draw downward global labels downwards" (J4, J5), "pdf2kicad: draw
   power port names as they are printed", "pdf2kicad: place vertical
-  residual texts in their boxes" and "pdf2kicad: turn Altium labels away
-  from bare pins" (J2 to J5);
+  residual texts in their boxes", "pdf2kicad: turn Altium labels away
+  from bare pins" (J2 to J5) and "pdf2kicad: keep the pin numbers of
+  upright stock passives";
   beads Pdf2KiCad-4ba, -0yo, -vqz, -9dt, -9vk, -7o0, -bt4, -h8s, -0ly,
   -d2u, -9ji, -g8o, -a03 and -ary; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts
@@ -162,8 +166,9 @@ Everything not attributed below is invented:
   "pdf2kicad: keep pins that start inside an Altium symbol's outline"
   (D1 and D2), "pdf2kicad: take Altium designators off the prefix
   list" (USB1 and EPCU1), "pdf2kicad: draw downward global labels
-  downwards" and "pdf2kicad: place vertical residual texts in their
-  boxes";
+  downwards", "pdf2kicad: place vertical residual texts in their
+  boxes" and "pdf2kicad: keep the pin numbers of upright stock
+  passives";
   beads Pdf2KiCad-8k5, -2gk, -9i6, -ehx, -xyc, -vqz, -d2u and -a03; the design
   document `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing
   counts quoted in `README.md`.

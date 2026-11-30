@@ -331,6 +331,8 @@ class _SyntheticSchematicChecks:
         )
         self.assertEqual(standardized, len(self.schematic.unnumbered))
         self.assert_connectivity(sheets)
+        # The pins of the stock symbols have the numbers of those they replace.
+        self.assertEqual(netlist(sheets), netlist(self.sheets))
 
     def test_flavor_and_paper(self):
         self.assertEqual(self.summary["flavor"], self.schematic.flavor)
