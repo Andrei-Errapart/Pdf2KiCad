@@ -79,24 +79,25 @@ designator; a passive's value is never one of its printed tolerance, voltage,
 current or package parameters. A net label attaches to the wire under its
 baseline or, if none is there, to the pin it is drawn on. Power ports drawn
 edge to edge, such as GND bars on adjacent pins, each become their own port. A
-port's name is the text centred on its stem just past the end of its glyph,
-where Altium prints it; any other text near a port is a net label or another
-port's name. Two port names printed as one span (`GNDGND`) are split again. A
-wire that hops over another with a small arc is rejoined, whether it runs
-horizontally or vertically. Because such projects use flat net-identifier
-scope, every net label becomes a KiCad global label, and so does every Altium
-port: the filled arrow or box drawn in the accent colour with its name inside
-becomes a global label at the side a wire or pin ends on. Titles, page numbers,
-and sheet names are read from the sheet-template title block; the template
-itself stays residual graphics. Not-fitted variant parts print dimmed gray and
-are recovered with KiCad's native do-not-populate state; because a gray pin
-stub and a gray body edge share colour and width, a stroke counts as a pin only
-when one of its ends hangs free of the rest of the part or, on a gray rectangle
-body, when it stands on an edge and runs square away from it; the part's gray
-pin numbers are read too. A stroke shorter than 1 mm, such as a pin on a sheet
-printed scaled down and left as printed, counts as a pin only when it joins a
-wire or a power port to a symbol; on such a sheet some net labels, no-connects
-and small symbols are still missed. Multi-channel designs can print one logical
+port on a pin of a part that is not recovered is kept, too. A port's name is
+the text centred on its stem just past the end of its glyph, where Altium
+prints it; any other text near a port is a net label or another port's name.
+Two port names printed as one span (`GNDGND`) are split again. A wire that hops
+over another with a small arc is rejoined, whether it runs horizontally or
+vertically. Because such projects use flat net-identifier scope, every net
+label becomes a KiCad global label, and so does every Altium port: the filled
+arrow or box drawn in the accent colour with its name inside becomes a global
+label at the side a wire or pin ends on. Titles, page numbers, and sheet names
+are read from the sheet-template title block; the template itself stays
+residual graphics. Not-fitted variant parts print dimmed gray and are recovered
+with KiCad's native do-not-populate state; because a gray pin stub and a gray
+body edge share colour and width, a stroke counts as a pin only when one of its
+ends hangs free of the rest of the part or, on a gray rectangle body, when it
+stands on an edge and runs square away from it; the part's gray pin numbers are
+read too. A stroke shorter than 1 mm, such as a pin on a sheet printed scaled
+down and left as printed, counts as a pin only when it joins a wire or a power
+port to a symbol; on such a sheet some net labels, no-connects and small
+symbols are still missed. Multi-channel designs can print one logical
 designator on several pages; duplicates are suffixed (`R13_2`) to keep the flat
 project annotation-unique. A multi-unit part counts first and parts with pins
 come before pinless boxes in that numbering, so an overview block does not take

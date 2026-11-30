@@ -65,8 +65,9 @@ Everything not attributed below is invented:
   "pdf2kicad: keep passives connected with --kicad-rcl" (PROG_B),
   "pdf2kicad: keep the scale of Altium sheets on every paper",
   "pdf2kicad: take an Altium power port's name from where it is printed",
-  "pdf2kicad: draw power port names as they are printed" and "pdf2kicad:
-  keep the pin numbers of upright stock passives" (L2);
+  "pdf2kicad: draw power port names as they are printed", "pdf2kicad:
+  keep the pin numbers of upright stock passives" (L2) and "pdf2kicad:
+  keep Altium power ports on pins of unrecovered parts";
   beads Pdf2KiCad-q7x, -3rk, -hec, -01x, -cnf,
   -0v8, -gvs, -12r, -1ul, -7tl, -9i6, -xhf, -vqz, -5bh, -zqh, -zau,
   -t05, -0ly, -d2u and -g8o;
@@ -88,8 +89,9 @@ Everything not attributed below is invented:
   LOGO1), "pdf2kicad: keep passives connected with --kicad-rcl",
   "pdf2kicad: keep the scale of Altium sheets on every paper",
   "pdf2kicad: draw power port names as they are printed", "pdf2kicad:
-  place vertical residual texts in their boxes" and "pdf2kicad: keep the
-  pin numbers of upright stock passives" (L2);
+  place vertical residual texts in their boxes", "pdf2kicad: keep the
+  pin numbers of upright stock passives" (L2) and "pdf2kicad: keep
+  Altium power ports on pins of unrecovered parts";
   beads Pdf2KiCad-90z and -01x (the not-fitted R23/R24 on page 9), -9i6
   (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
   -1ul, -7tl, -vqz, -5bh, -zqh, -rq5, -w3f, -zau, -0ly, -d2u, -g8o and
@@ -142,10 +144,11 @@ Everything not attributed below is invented:
   draw downward global labels downwards" (J4, J5), "pdf2kicad: draw
   power port names as they are printed", "pdf2kicad: place vertical
   residual texts in their boxes", "pdf2kicad: turn Altium labels away
-  from bare pins" (J2 to J5) and "pdf2kicad: keep the pin numbers of
-  upright stock passives";
+  from bare pins" (J2 to J5), "pdf2kicad: keep the pin numbers of
+  upright stock passives" and "pdf2kicad: keep Altium power ports on
+  pins of unrecovered parts" (R6);
   beads Pdf2KiCad-4ba, -0yo, -vqz, -9dt, -9vk, -7o0, -bt4, -h8s, -0ly,
-  -d2u, -9ji, -g8o, -a03 and -ary; the design document
+  -d2u, -9ji, -g8o, -a03, -ary and -6d4; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts
   quoted in `README.md`.
 

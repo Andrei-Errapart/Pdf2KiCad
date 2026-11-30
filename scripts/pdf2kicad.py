@@ -3553,10 +3553,8 @@ def decode_power_ports_altium(
 
     Style 2 (GND bar) and style 6 (earth) are line-only glyphs; style 0
     rails carry a small circle.  The stub endpoint on a wire or pin is the
-    electrical hotpoint.
+    electrical hotpoint, whether or not the pin's part was recovered.
     """
-    if not wires and not components:
-        return []
     accent = pdf_dump.ALTIUM_ACCENT_COLOR
     records = []
     for index, line in enumerate(page["lines"]):
@@ -3573,6 +3571,15 @@ def decode_power_ports_altium(
             continue
         records.append(("curve", index, curve, _curve_bbox(curve)))
     if not records:
+        return []
+
+    pin_hots = [
+        (pin["hot"]["x"], pin["hot"]["y"])
+        for component in components
+        for pin in component.get("pins", [])
+    ]
+    pin_hots.extend(_unrecovered_pin_ends(page, records, consumed_lines))
+    if not wires and not pin_hots:
         return []
 
     parent = list(range(len(records)))
@@ -3596,11 +3603,6 @@ def decode_power_ports_altium(
     for item in range(len(records)):
         groups.setdefault(find(item), []).append(item)
 
-    pin_hots = [
-        (pin["hot"]["x"], pin["hot"]["y"])
-        for component in components
-        for pin in component.get("pins", [])
-    ]
     glyphs = []
     for group in groups.values():
         glyph_points = [
@@ -3714,6 +3716,71 @@ def decode_power_ports_altium(
         )
     ports.sort(key=lambda port: (port["point"][1], port["point"][0]))
     return ports
+
+
+def _unrecovered_pin_ends(
+    page: dict, records: list, consumed_lines: set[int]
+) -> list[tuple[float, float]]:
+    """The ends with a power port of the pins that no component has.
+
+    A port is not lost with the part it is on, just as one on a wire to such
+    a part is not.  Its stem starts at the outer end of the pin and ends at
+    the rest of its glyph.  The inner end of the pin is the one on a body, of
+    any color; lines in the color of the ports are not looked at for one.
+    """
+    accent = pdf_dump.ALTIUM_ACCENT_COLOR
+    stems = []
+    for item, (kind, _index, line, _bbox) in enumerate(records):
+        if (
+            kind != "line"
+            # The outline of a sheet port is filled, and what belongs to a
+            # not-fitted part is dimmed.
+            or line.get("fill")
+            or line.get("source_color") == pdf_dump.ALTIUM_DIMMED_ACCENT_COLOR
+            or not pdf_dump._is_axis_aligned(line)
+        ):
+            continue
+        for start, end in ((1, 2), (2, 1)):
+            tip = dict(zip(("x0", "y0", "x1", "y1"), _point(line, end) * 2))
+            if any(
+                other != item and _bboxes_touch(record[3], tip, 0.3)
+                for other, record in enumerate(records)
+            ):
+                stems.append(_point(line, start))
+    if not stems:
+        return []
+
+    strokes = [
+        (_point(line, 1), _point(line, 2))
+        for line in page["lines"]
+        if line.get("color")
+        not in (accent, PIN_COLOR, WIRE_COLOR, NO_CONNECT_COLOR)
+    ]
+    for curve in page.get("curves", []):
+        color = curve.get("color")
+        if color in (accent, JUNCTION_COLOR) and curve.get("fill") == color:
+            continue
+        points = [tuple(point) for point in curve["points"]]
+        strokes.extend(zip(points, points[1:]))
+
+    def on_body(point):
+        return any(
+            _point_to_segment(point, start, end)[0] <= GEOM_TOL
+            for start, end in strokes
+        ) or any(
+            pdf_dump._dist_point_to_rect_edge(*point, rectangle) <= GEOM_TOL
+            for rectangle in page.get("rectangles", [])
+        )
+
+    return [
+        _point(line, outer)
+        for index, line in enumerate(page["lines"])
+        if line.get("color") == PIN_COLOR and index not in consumed_lines
+        for outer, inner in ((1, 2), (2, 1))
+        if any(_distance(_point(line, outer), stem) <= 0.3 for stem in stems)
+        and on_body(_point(line, inner))
+        and not on_body(_point(line, outer))
+    ]
 
 
 def _power_glyph_ends(records: list, items: list[int], hot) -> list[tuple]:

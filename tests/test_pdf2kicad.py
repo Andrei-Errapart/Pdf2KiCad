@@ -8469,6 +8469,310 @@ class AltiumPortNamePlacementTests(unittest.TestCase):
                 )
 
 
+class AltiumPortOnUnrecoveredPinTests(unittest.TestCase):
+    """Power ports on a pin of a part that is not recovered."""
+
+    ACCENT = "#800000"
+    AWAY = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
+    GLYPHS = {
+        "bar": ("ground", {"down": 0, "right": 90, "up": 180, "left": 270}),
+        "earth": ("ground", {"down": 0, "right": 90, "up": 180, "left": 270}),
+        "circle": ("supply", {"up": 0, "left": 90, "down": 180,
+                              "right": 270}),
+    }
+
+    def hole(self, side, color="#000000"):
+        """A mounting hole with a pin on ``side`` and no designator.
+
+        Returns the pin's stroke, the hole's circles and the pin's end.
+        """
+        (x, y), (dx, dy) = (120.0, 90.0), self.AWAY[side]
+        pin = altium_line("#000000", x + 6.0 * dx, y + 6.0 * dy,
+                          x + 11.0 * dx, y + 11.0 * dy)
+        circles = (circle_curves(x, y, 6.0, color, None, 0.254)
+                   + circle_curves(x, y, 2.0, color, None, 0.042))
+        return pin, circles, (x + 11.0 * dx, y + 11.0 * dy)
+
+    def resistor(self, x, y):
+        """A resistor without its designator, its first pin on a wire.
+
+        Returns the strokes, the wire's last, and the end of the other pin.
+        """
+        corners = [(x, y - 0.75), (x + 7.5, y - 0.75), (x + 7.5, y + 0.75),
+                   (x, y + 0.75), (x, y - 0.75)]
+        return [
+            *(altium_line("#0000ff", *start, *end)
+              for start, end in zip(corners, corners[1:])),
+            altium_line("#000000", x, y, x - 5.0, y),
+            altium_line("#000000", x + 7.5, y, x + 12.5, y),
+            altium_line("#000080", x - 5.0, y, x - 25.0, y),
+        ], (x + 12.5, y)
+
+    def port(self, hot, direction, name="VSS", glyph="bar", color=ACCENT):
+        """The strokes, the curves and the name of a port at ``hot``."""
+        (x, y), (dx, dy) = hot, self.AWAY[direction]
+        strokes = [altium_line(color, x, y, x + 2.5 * dx, y + 2.5 * dy)]
+        curves = []
+        if glyph == "circle":
+            end = 3.5
+            curves = circle_curves(x + 3.0 * dx, y + 3.0 * dy, 0.5, color,
+                                   None, 0.254)
+        else:
+            halves = {"bar": (1.25,), "earth": (2.5, 1.75, 1.0, 0.25)}[glyph]
+            for step, half in enumerate(halves):
+                end = 2.5 + 0.75 * step
+                bar_x, bar_y = x + end * dx, y + end * dy
+                strokes.append(altium_line(
+                    color, bar_x - half * dy, bar_y - half * dx,
+                    bar_x + half * dy, bar_y + half * dx,
+                ))
+        along = end + (3.0 if dx else 1.35)
+        x, y = x + along * dx, y + along * dy
+        return strokes, curves, altium_text(name, x - 2.5, y - 1.25, x + 2.5,
+                                            y + 1.25, color)
+
+    def ports(self, semantic):
+        return {
+            tuple(round(value, 2) for value in port["point"]):
+            (port["name"], port["glyph"], port["angle"])
+            for port in semantic["power_ports"]
+        }
+
+    def assert_no_port(self, page):
+        """No port, and the strokes and the name stay graphics."""
+        semantic = decode_altium_page(page)
+        self.assertEqual(semantic["components"], [])
+        self.assertEqual(self.ports(semantic), {})
+        self.assertEqual(semantic["semantic_lines"], set())
+        self.assertEqual(semantic["consumed_texts"], set())
+
+    def test_port_on_the_pin_of_a_mounting_hole(self):
+        # There is nothing else electrical on the sheet.
+        for side, (dx, dy) in self.AWAY.items():
+            for direction, away in self.AWAY.items():
+                if away == (-dx, -dy):
+                    continue
+                for glyph, (kind, angles) in self.GLYPHS.items():
+                    with self.subTest(side=side, direction=direction,
+                                      glyph=glyph):
+                        pin, circles, hot = self.hole(side)
+                        strokes, curves, text = self.port(hot, direction,
+                                                          glyph=glyph)
+                        semantic = decode_altium_page(altium_page(
+                            lines=[pin, *strokes], curves=circles + curves,
+                            texts=[text],
+                        ))
+                        self.assertEqual(semantic["components"], [])
+                        self.assertEqual(
+                            self.ports(semantic),
+                            {hot: ("VSS", kind, angles[direction])},
+                        )
+                        # The hole and its pin stay graphics.
+                        self.assertIn(1, semantic["semantic_lines"])
+                        self.assertNotIn(0, semantic["semantic_lines"])
+                        self.assertEqual(
+                            semantic["semantic_curves"],
+                            set(range(8, 8 + len(curves))),
+                        )
+                        self.assertEqual(len(semantic["consumed_texts"]), 1)
+
+    def test_part_of_any_color_has_the_pin(self):
+        for color in (self.ACCENT, "#0000ff", "#008000"):
+            with self.subTest(color=color):
+                pin, circles, hot = self.hole("right", color)
+                strokes, _curves, text = self.port(hot, "right")
+                semantic = decode_altium_page(altium_page(
+                    lines=[pin, *strokes], curves=circles, texts=[text],
+                ))
+                self.assertEqual(semantic["components"], [])
+                self.assertEqual(self.ports(semantic),
+                                 {hot: ("VSS", "ground", 90)})
+        with self.subTest("a filled rectangle"):
+            pin, _circles, hot = self.hole("right")
+            strokes, _curves, text = self.port(hot, "right")
+            semantic = decode_altium_page(altium_page(
+                lines=[pin, *strokes], texts=[text],
+                rectangles=[{"x0": 110.0, "y0": 85.0, "x1": 126.0,
+                             "y1": 95.0, "color": "#808080",
+                             "fill": "#c0c0c0", "width": 0.254}],
+            ))
+            self.assertEqual(semantic["components"], [])
+            self.assertEqual(self.ports(semantic),
+                             {hot: ("VSS", "ground", 90)})
+
+    def test_port_on_the_other_pin_of_a_wired_resistor(self):
+        for glyph, (kind, angles) in self.GLYPHS.items():
+            with self.subTest(glyph=glyph):
+                lines, hot = self.resistor(100.0, 90.0)
+                strokes, curves, text = self.port(hot, "right", "2V8", glyph)
+                semantic = decode_altium_page(altium_page(
+                    lines=lines + strokes, curves=curves, texts=[text],
+                ))
+                self.assertEqual(semantic["components"], [])
+                self.assertEqual(len(semantic["wires"]), 1)
+                self.assertEqual(
+                    self.ports(semantic),
+                    {hot: ("2V8", kind, angles["right"])},
+                )
+
+    def test_port_edge_to_edge_with_one_on_a_wire(self):
+        # The bars touch.
+        for row, wire_end in ((87.5, 80.0), (92.5, 100.0)):
+            with self.subTest(row=row):
+                lines, hot = self.resistor(100.0, 90.0)
+                wired = (hot[0], row)
+                strokes, _curves, text = self.port(hot, "right", "2V8")
+                others, _curves, other_text = self.port(wired, "right")
+                semantic = decode_altium_page(altium_page(
+                    lines=[*lines, *strokes, *others,
+                           altium_line("#000080", *wired, hot[0], wire_end)],
+                    texts=[text, other_text],
+                ))
+                self.assertEqual(self.ports(semantic), {
+                    hot: ("2V8", "ground", 90),
+                    wired: ("VSS", "ground", 90),
+                })
+                self.assertEqual(semantic["global_labels"], [])
+
+    def test_port_where_pins_of_two_parts_meet(self):
+        left, hot = self.resistor(100.0, 90.0)
+        right, _far = self.resistor(hot[0] + 5.0, 90.0)
+        for name, curves in (
+            ("no dot", []),
+            ("a dot", junction_dot_curves(hot[0] + 0.2, hot[1])),
+        ):
+            with self.subTest(name):
+                strokes, _curves, text = self.port(hot, "down")
+                semantic = decode_altium_page(altium_page(
+                    lines=copy.deepcopy(left[:-1] + right[:-1] + strokes),
+                    curves=curves, texts=[text],
+                ))
+                self.assertEqual(semantic["components"], [])
+                self.assertEqual(self.ports(semantic),
+                                 {hot: ("VSS", "ground", 0)})
+
+    def test_dimmed_port_stays_a_graphic(self):
+        # That of a not-fitted part.
+        pin, circles, hot = self.hole("right")
+        strokes, _curves, text = self.port(hot, "right", color="#d0a2a2")
+        self.assert_no_port(altium_page(lines=[pin, *strokes],
+                                        curves=circles, texts=[text]))
+
+    def test_text_beside_a_port_is_not_its_name(self):
+        pin, circles, hot = self.hole("right")
+        strokes, _curves, text = self.port(hot, "right")
+        for key in ("y", "y1"):
+            text[key] -= 2.5
+        self.assert_no_port(altium_page(lines=[pin, *strokes],
+                                        curves=circles, texts=[text]))
+
+    def test_lone_stroke_on_a_pin_is_not_a_port(self):
+        pin, circles, hot = self.hole("right")
+        strokes, _curves, text = self.port(hot, "right")
+        self.assert_no_port(altium_page(lines=[pin, strokes[0]],
+                                        curves=circles, texts=[text]))
+
+    def test_sloped_stroke_is_not_the_stem_of_a_port(self):
+        pin, circles, (x, y) = self.hole("right")
+        self.assert_no_port(altium_page(
+            lines=[pin,
+                   altium_line(self.ACCENT, x, y, x + 2.5, y + 1.0),
+                   altium_line(self.ACCENT, x + 2.5, y, x + 2.5, y + 2.0)],
+            curves=circles,
+            texts=[altium_text("AUX", x + 3.0, y - 0.25, x + 8.0, y + 2.25,
+                               self.ACCENT)],
+        ))
+
+    def test_stroke_that_a_part_has_taken_is_not_looked_at(self):
+        # A pin, or a lead drawn inside a symbol.
+        pin, circles, hot = self.hole("right")
+        strokes, _curves, text = self.port(hot, "right")
+        page = altium_page(lines=[pin, *strokes], curves=circles,
+                           texts=[text])
+        pdf_dump.normalize_altium_page(page)
+        for taken, count in ((set(), 1), ({0}, 0)):
+            with self.subTest(taken=taken):
+                ports = pdf2kicad.decode_power_ports_altium(
+                    page, [], [], set(), taken, set()
+                )
+                self.assertEqual(len(ports), count)
+
+    def test_port_is_on_the_outer_end_of_a_pin(self):
+        pin, circles, (x, y) = self.hole("right")
+        border = altium_line("#000000", x, 40.0, x, 140.0)
+        for name, lines, curves, hot, direction in (
+            ("past its end", [pin], circles, (x + 0.5, y), "right"),
+            ("beside its end", [pin], circles, (x, y + 0.5), "right"),
+            ("its inner end", [pin], circles, (x - 5.0, y), "up"),
+            ("its middle", [pin], circles, (x - 2.5, y), "down"),
+            ("a drawn line", [{**pin, "color": "#008000"}], circles, (x, y),
+             "right"),
+            ("a line in the accent color", [{**pin, "color": self.ACCENT}],
+             circles, (x, y), "right"),
+            # Such as a dash, or a stroke over a text.
+            ("a stroke by itself", [pin], [], (x, y), "right"),
+            # Such as a tick of the sheet border.
+            ("a stroke between others", [pin, border], circles, (x, y),
+             "right"),
+        ):
+            with self.subTest(name):
+                strokes, _curves, text = self.port(hot, direction)
+                self.assert_no_port(altium_page(
+                    lines=[*lines, *strokes], curves=curves, texts=[text],
+                ))
+
+    def test_body_art_in_the_accent_color_is_not_a_port(self):
+        # It is on the inner end of the pin; nothing on the outer end is a
+        # part's body.
+        pin, _circles, hot = self.hole("right")
+        x, y = hot[0] - 5.0, hot[1]
+        for name, lines, curves in (
+            ("nothing", [], []),
+            ("another pin", [altium_line("#000000", *hot, hot[0], y + 5.0)],
+             []),
+            ("no-connect",
+             [altium_line("#ff0000", hot[0] - 1.0, y - 1.0, hot[0] + 1.0,
+                          y + 1.0, 0.042),
+              altium_line("#ff0000", hot[0] - 1.0, y + 1.0, hot[0] + 1.0,
+                          y - 1.0, 0.042)], []),
+            ("wire", [altium_line("#000080", *hot, hot[0] + 20.0, y)], []),
+            # Dots are drawn a little off the point they are for.
+            ("junction dot", [], junction_dot_curves(hot[0] + 0.2, y)),
+            ("accent junction dot", [],
+             circle_curves(hot[0] + 0.3, y, 0.4, self.ACCENT, self.ACCENT,
+                           0.254)),
+        ):
+            with self.subTest(name):
+                self.assert_no_port(altium_page(
+                    lines=[
+                        pin,
+                        altium_line(self.ACCENT, x, y, x - 2.5, y),
+                        altium_line(self.ACCENT, x - 2.5, y - 2.5, x - 2.5,
+                                    y + 2.5),
+                        *lines,
+                    ],
+                    curves=curves,
+                    texts=[altium_text("AUX", x - 8.0, y - 1.25, x - 3.0,
+                                       y + 1.25, self.ACCENT)],
+                ))
+
+    def test_filled_port_shape_is_not_a_power_port(self):
+        # An Altium port; a label stands where a power port has its name.
+        pin, circles, (x, y) = self.hole("right")
+        corners = [(x, y), (x + 9.0, y), (x + 9.0, y - 2.5), (x, y - 2.5),
+                   (x, y)]
+        self.assert_no_port(altium_page(
+            lines=[pin, *(
+                altium_line(self.ACCENT, *start, *end, width=0.042,
+                            fill="#ffff80")
+                for start, end in zip(corners, corners[1:])
+            )],
+            curves=circles,
+            texts=[altium_text("AUX", x + 9.5, y - 1.25, x + 14.5, y + 1.25,
+                               self.ACCENT)],
+        ))
+
+
 class AltiumWorksheetTests(unittest.TestCase):
     def test_title_block_fields(self):
         page = altium_page(texts=[
