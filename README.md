@@ -29,7 +29,8 @@ OrCAD off-page ports become native KiCad global labels. Their connector
 direction controls the KiCad orientation so the label body extends away from
 and attaches to its wire or bus, and the consumed PDF text/chevron is omitted
 from residual graphics. Compact filled connection dots become native KiCad
-junctions. Recovered PDF text uses its source bold/italic style and an
+junctions. A supply bar takes the name printed beyond it, which may begin with
+a sign or a digit (`-12V`, `3V3`) if nothing else is nearer. Recovered PDF text uses its source bold/italic style and an
 Arial-compatible outline font with KiCad's font-size compensation. Local net
 labels attach through their Capture text-baseline anchor, turned with the text,
 avoiding nearby bus-entry diagonals in dense breakouts. Reference/value fields

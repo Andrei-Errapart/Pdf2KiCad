@@ -4700,14 +4700,18 @@ class PowerSymbolTests(unittest.TestCase):
         ], cls.printed(name, bar_x + gap * dx, bar_y + gap * dy, angle)
 
     @staticmethod
-    def supply_ports(*supplies, texts=()):
-        """The names of the ports by hot point, and the texts they take."""
+    def supply_ports(*supplies, texts=(), taken=(), **shapes):
+        """The names of the ports by hot point, and the texts they take.
+
+        The texts in ``taken`` were taken before, by a part.
+        """
         page = {
             "lines": [item for lines, _text in supplies for item in lines],
-            "texts": [text for _lines, text in supplies] + list(texts),
+            "texts": [text for _lines, text in supplies] + [*texts, *taken],
             "decoded": {"components": [{}], "worksheet": None},
+            **shapes,
         }
-        consumed_texts = set()
+        consumed_texts = set(map(pdf2kicad._text_key, taken))
         ports = pdf2kicad.decode_power_ports(page, [], consumed_texts, set())
         return (
             {
@@ -4716,7 +4720,8 @@ class PowerSymbolTests(unittest.TestCase):
                 for port in ports
             },
             {text["text"] for text in page["texts"]
-             if pdf2kicad._text_key(text) in consumed_texts},
+             if pdf2kicad._text_key(text) in consumed_texts
+             and text not in taken},
         )
 
     def test_supply_name_may_begin_with_a_minus_sign(self):
@@ -4773,49 +4778,352 @@ class PowerSymbolTests(unittest.TestCase):
                     )
 
     def test_minus_text_beside_a_name_that_is_not_read_is_left(self):
-        # The port's own name begins with a digit.  The other text is a
-        # value, a note, or the name of a port that is not drawn as a bar.
+        # The port's own name is of no shape that is read.  The other text is
+        # a value, a note, or the name of a port that is not drawn as a bar.
         for value in ("-12V", "-5V_A", "-40C", "-DNP"):
             for x, y in ((30.0, 14.0), (33.5, 17.0), (27.0, 11.0)):
                 with self.subTest(value=value, x=x, y=y):
                     self.assertEqual(
                         self.supply_ports(
-                            self.supply("12V", 30.0, 20.0),
+                            self.supply("12V (S)", 30.0, 20.0),
                             texts=[self.printed(value, x, y)],
                         ),
                         ({}, set()),
                     )
 
+    def test_supply_name_may_begin_with_a_digit(self):
+        for name in (
+            "12V", "5V", "3V3", "3.3V", "0V", "1P8V", "3D3V_S0", "12V_RTN",
+            "5VSB", "24V-IN", "48V+", "12VDC", "1.5KV",
+        ):
+            for way, expected in self.SUPPLY_WAYS.items():
+                for angle in (0, 90):
+                    lines, text = self.supply(name, 30.0, 20.0, way, angle)
+                    end = lines[0]["x2"] - 30.0, lines[0]["y2"] - 20.0
+                    net = wire(
+                        30.0, 20.0, 30.0 - 4 * end[0], 20.0 - 4 * end[1]
+                    )
+                    consumed_texts, consumed_lines = set(), set()
+                    with self.subTest(name=name, way=way, angle=angle):
+                        ports = pdf2kicad.decode_power_ports(
+                            {"lines": lines, "texts": [text]},
+                            [net],
+                            consumed_texts,
+                            consumed_lines,
+                        )
+                        self.assertEqual(
+                            [(port["name"], port["glyph"], port["angle"],
+                              port["point"]) for port in ports],
+                            [(name, "supply", expected, (30.0, 20.0))],
+                        )
+                        self.assertEqual(
+                            consumed_texts, {pdf2kicad._text_key(text)}
+                        )
+                        self.assertEqual(consumed_lines, {0, 1})
+
+    # Values, ratings with more to them, part numbers, pin numbers, a page
+    # reference, notes, and names that run together.
+    DIGIT_TEXTS = (
+        "10K", "4K7", "100nF", "2.2uF", "2.2uF/6.3V", "10uF-16V", "0603",
+        "1%", "16V/X7R", "16V10%", "10mV", "7", "42", "1X5819", "74XY14",
+        "<2>", "100MHz", "9V-36V", "12V/2A", "12V 2A", "12 V", "3.3", "0R",
+        "12V5V", "3V312V_RTN", "12V_RTN5V",
+    )
+
+    def test_text_that_only_begins_with_a_digit_is_no_supply_name(self):
+        for value in self.DIGIT_TEXTS:
+            with self.subTest(value=value):
+                self.assertEqual(
+                    self.supply_ports(self.supply(value, 30.0, 20.0)),
+                    ({}, set()),
+                )
+            for name in ("+5V", "VRAIL_A"):
+                for x, y in ((30.0, 15.0), (33.5, 17.0), (27.0, 11.0)):
+                    with self.subTest(value=value, name=name, x=x, y=y):
+                        self.assertEqual(
+                            self.supply_ports(
+                                self.supply(value, 30.0, 20.0),
+                                texts=[self.printed(name, x, y)],
+                            ),
+                            ({(30.0, 20.0): name}, {name}),
+                        )
+
+    def test_digit_text_of_another_color_is_no_supply_name(self):
+        lines, text = self.supply("3V3", 30.0, 20.0)
+        text["color"] = pdf_dump.PIN_NAME_COLOR
+        self.assertEqual(self.supply_ports((lines, text)), ({}, set()))
+
+    def test_voltage_beside_the_name_of_a_supply_is_left(self):
+        for name in ("VRAIL_A", "+5V", "-5V", "3V3"):
+            for value in ("12V", "16V", "12V_RTN"):
+                for x, y in ((30.0, 14.0), (33.5, 17.0), (27.0, 11.0)):
+                    with self.subTest(name=name, value=value, x=x, y=y):
+                        self.assertEqual(
+                            self.supply_ports(
+                                self.supply(name, 30.0, 20.0),
+                                texts=[self.printed(value, x, y)],
+                            ),
+                            ({(30.0, 20.0): name}, {name}),
+                        )
+
+    @staticmethod
+    def capacitor(x, y, across=False):
+        """The strokes of a capacitor in the middle of which is (x, y)."""
+        strokes = [
+            (pdf_dump.BODY_COLOR, -0.5, -1.27, -0.5, 1.27),
+            (pdf_dump.BODY_COLOR, 0.5, -1.27, 0.5, 1.27),
+            (pdf_dump.PIN_COLOR, -3.0, 0.0, -0.5, 0.0),
+            (pdf_dump.PIN_COLOR, 0.5, 0.0, 3.0, 0.0),
+        ]
+        if not across:
+            strokes = [(color, y1, x1, y2, x2)
+                       for color, x1, y1, x2, y2 in strokes]
+        return [
+            line(color, x + x1, y + y1, x + x2, y + y2)
+            for color, x1, y1, x2, y2 in strokes
+        ]
+
+    def test_rating_of_a_part_is_no_supply_name(self):
+        # A bar without a name, and the rating or the value of a part 0.73
+        # beyond it, nearer to the part or to another text of the part.
+        printed = self.printed
+        unnamed = self.supply(" ", 30.0, 20.0)
+        body, pin = pdf_dump.BODY_COLOR, pdf_dump.PIN_COLOR
+        box = {"x0": 25.0, "y0": 10.0, "x1": 35.0, "y1": 18.3}
+        beside = {
+            "value": {"texts": [printed("10uF", 30.0, 16.0)]},
+            "package": {"texts": [printed("0603", 30.0, 16.0)]},
+            "tolerance": {"texts": [printed("5%", 30.0, 16.0)]},
+            "current": {"texts": [printed("500mA", 30.0, 16.0)]},
+            "designator": {"taken": [printed("C7", 30.0, 16.0)]},
+            "pin name": {"taken": [printed("CH_A", 30.0, 16.0)]},
+            "capacitor": {"strokes": self.capacitor(27.3, 17.4)},
+            "pin": {"strokes": [line(pin, 25.0, 16.5, 35.0, 16.5)]},
+            "box": {"rectangles": [{**box, "color": body}]},
+            "circle": {"curves": [{
+                "points": [[25.0, 15.5], [30.0, 16.5], [35.0, 15.5]],
+                "color": body,
+            }]},
+        }
+        for part, given in beside.items():
+            given = {"strokes": [], "texts": [], **given}
+            strokes, texts = given.pop("strokes"), given.pop("texts")
+            for value in ("16V", "6.3V", "5V1", "50VDC"):
+                rating = printed(value, 30.0, 17.4)
+                with self.subTest(part=part, value=value):
+                    self.assertEqual(
+                        self.supply_ports(
+                            unnamed, (strokes, rating), texts=texts, **given
+                        ),
+                        ({}, set()),
+                    )
+                    self.assertEqual(
+                        self.supply_ports(
+                            unnamed, (strokes, rating),
+                            texts=[*texts, printed("+5V", 33.0, 16.0)],
+                            **given,
+                        ),
+                        ({(30.0, 20.0): "+5V"}, {"+5V"}),
+                    )
+
+        # A rating that is printed over the bar.
+        self.assertEqual(
+            self.supply_ports(
+                unnamed, ([], printed("16V", 30.0, 18.5)),
+                texts=[printed("10uF", 30.0, 17.4)],
+            ),
+            ({}, set()),
+        )
+        # A designator that no part has taken is read as a name, as before.
+        _ports, texts = self.supply_ports(
+            unnamed, ([], printed("16V", 30.0, 17.4)),
+            texts=[printed("C7", 30.0, 16.0)],
+        )
+        self.assertNotIn("16V", texts)
+
+    def test_voltage_is_a_supply_name_beside_farther_parts(self):
+        # The name is 0.7 from the bar, and farther from the parts.
+        printed = self.printed
+        body = pdf_dump.BODY_COLOR
+        frame = {"x0": 20.0, "y0": 10.0, "x1": 40.0, "y1": 30.0}
+        for strokes, texts, shapes in (
+            (self.capacitor(30.0, 12.0, across=True),
+             [printed("10uF", 30.0, 14.8), printed("16V", 30.0, 10.0)], {}),
+            (self.capacitor(27.0, 17.4), [printed("16V", 26.0, 14.0)], {}),
+            (self.capacitor(30.0, 23.0), [printed("10uF", 34.0, 22.5)], {}),
+            ([], [], {"rectangles": [{**frame, "color": body}]}),
+            ([line("#808080", 25.0, 16.5, 35.0, 16.5)], [], {}),
+            ([], [printed("5V", 30.0, 16.0)], {}),
+            ([], [printed("P5V", 30.0, 16.0)], {}),
+        ):
+            for name in ("12V", "3V3"):
+                with self.subTest(
+                    strokes=strokes, texts=texts, shapes=shapes, name=name
+                ):
+                    self.assertEqual(
+                        self.supply_ports(
+                            self.supply(name, 30.0, 20.0),
+                            (strokes, printed("0603", 34.0, 24.5)),
+                            texts=texts, **shapes,
+                        ),
+                        ({(30.0, 20.0): name}, {name}),
+                    )
+
+    def test_voltage_with_more_to_it_is_no_rating(self):
+        for name in ("12V_RTN", "5VSB", "3V3_AUX"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.supply_ports(
+                        self.supply(name, 30.0, 20.0),
+                        taken=[self.printed("R12", 30.0, 16.0)],
+                    ),
+                    ({(30.0, 20.0): name}, {name}),
+                )
+
+    def test_texts_of_a_part_may_be_nearer_than_the_supply_name(self):
+        # The last line of a part's texts ends beside the port.
+        for value in ("X5R", "0603", "10uF", "1%"):
+            text = self.printed(value, 30.4 + 0.322 * len(value), 21.2)
+            with self.subTest(value=value):
+                self.assertEqual(
+                    self.supply_ports(
+                        self.supply("12V_RTN", 30.0, 20.0, "down"),
+                        texts=[text],
+                    ),
+                    ({(30.0, 20.0): "12V_RTN"}, {"12V_RTN"}),
+                )
+
+    def test_voltage_that_is_a_text_of_a_part_is_no_supply_name(self):
+        lines, text = self.supply("12V_RTN", 30.0, 20.0)
+        self.assertEqual(
+            self.supply_ports(
+                (lines, self.printed("+5V", 33.0, 16.0)), taken=[text]
+            ),
+            ({(30.0, 20.0): "+5V"}, {"+5V"}),
+        )
+
     def test_supplies_on_adjacent_pins_keep_their_names(self):
-        names = ("12V", "-12V", "+12V", "-5V_A", "+5V", "-5V")
-        for way in ("left", "right"):
+        for names in (
+            ("12V", "-12V", "+12V", "-5V_A", "+5V", "-5V"),
+            ("+5V", "5V", "-5V", "3V3", "12V", "+12V", "12V_RTN"),
+            ("5V", "+5V"),
+        ):
+            for way in self.SUPPLY_WAYS:
+                dx, dy = (0.0, 2.54) if way in ("left", "right") else (
+                    5.08, 0.0
+                )
+                points = [
+                    (round(30.0 + dx * number, 2),
+                     round(20.0 + dy * number, 2))
+                    for number in range(len(names))
+                ]
+                supplies = [
+                    self.supply(name, *point, way)
+                    for name, point in zip(names, points)
+                ]
+                for step in (1, -1):
+                    with self.subTest(names=names, way=way, step=step):
+                        self.assertEqual(
+                            self.supply_ports(*supplies[::step]),
+                            (dict(zip(points, names)), {*names}),
+                        )
+
+    def test_supply_drawn_twice_does_not_take_the_next_name(self):
+        positive = self.supply("+12V", 30.0, 22.54, "right")
+        for name in ("-12V", "12V", "12V_RTN"):
+            first = self.supply(name, 30.0, 20.0, "right")
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.supply_ports(first, first, positive),
+                    ({(30.0, 20.0): name, (30.0, 22.54): "+12V"},
+                     {name, "+12V"}),
+                )
+
+    def test_supply_without_a_name_does_not_take_a_voltage_next_to_it(self):
+        for way in self.SUPPLY_WAYS:
+            dx, dy = (0.0, 2.54) if way in ("left", "right") else (2.54, 0.0)
             supplies = [
-                self.supply(name, 30.0, 20.0 + 2.54 * number, way)
-                for number, name in enumerate(names)
+                self.supply("12V", 30.0, 20.0, way),
+                self.supply(" ", 30.0 + dx, 20.0 + dy, way),
+                self.supply("5V", 30.0 + 2 * dx, 20.0 + 2 * dy, way),
             ]
-            expected = {
-                (30.0, round(20.0 + 2.54 * number, 2)): name
-                for number, name in enumerate(names)
-            }
-            del expected[30.0, 20.0]
             for step in (1, -1):
                 with self.subTest(way=way, step=step):
                     self.assertEqual(
                         self.supply_ports(*supplies[::step]),
-                        (expected, {*names} - {"12V"}),
+                        ({(30.0, 20.0): "12V",
+                          (30.0 + 2 * dx, 20.0 + 2 * dy): "5V"},
+                         {"12V", "5V"}),
                     )
 
-    def test_supply_drawn_twice_does_not_take_the_next_name(self):
-        negative = self.supply("-12V", 30.0, 20.0, "right")
-        positive = self.supply("+12V", 30.0, 22.54, "right")
-        self.assertEqual(
-            self.supply_ports(negative, negative, positive),
-            ({(30.0, 20.0): "-12V", (30.0, 22.54): "+12V"},
-             {"-12V", "+12V"}),
+    def test_supply_next_to_a_voltage_does_not_take_the_name_after_it(self):
+        # Neither the voltage nor the name is the one of the middle bar.
+        supplies = [
+            self.supply("12V", 30.0, 20.0, "right"),
+            self.supply(" ", 30.0, 22.54, "right"),
+            self.supply("+5V", 30.0, 25.5, "right"),
+        ]
+        for order in ((0, 1, 2), (1, 2, 0), (2, 1, 0)):
+            with self.subTest(order=order):
+                self.assertEqual(
+                    self.supply_ports(*(supplies[item] for item in order)),
+                    ({(30.0, 20.0): "12V", (30.0, 25.5): "+5V"},
+                     {"12V", "+5V"}),
+                )
+
+    def test_name_over_a_wide_voltage_is_the_one_of_its_own_bar(self):
+        # The wide name reaches over the next bar, whose name is above it.
+        for name in ("+5V", "5V", "VRAIL_A"):
+            lines, _text = self.supply(" ", 32.54, 20.0)
+            supplies = [
+                self.supply("12V_MOTOR", 30.0, 20.0),
+                (lines, self.printed(name, 32.54, 15.8)),
+            ]
+            for step in (1, -1):
+                with self.subTest(name=name, step=step):
+                    self.assertEqual(
+                        self.supply_ports(*supplies[::step]),
+                        ({(30.0, 20.0): "12V_MOTOR", (32.54, 20.0): name},
+                         {"12V_MOTOR", name}),
+                    )
+
+    def test_voltages_that_are_no_ports_are_read_as_before(self):
+        # A text on a wire, and a part's value.
+        for value in ("12V", "3V3_AUX"):
+            label = {**self.printed(value, 33.0, 20.0), "size": 1.0}
+            net = wire(25.0, label["y1"] + 0.16, 45.0, label["y1"] + 0.16)
+            consumed_texts = set()
+            with self.subTest(value=value):
+                self.assertEqual(
+                    pdf2kicad.decode_local_labels(
+                        {"texts": [label]}, [net], consumed_texts
+                    ),
+                    [],
+                )
+                self.assertEqual(consumed_texts, set())
+
+        reference = self.printed("D7", 32.0, 18.0)
+        part = {
+            "reference": "D7",
+            "reference_text": reference,
+            "bbox": {"x0": 30.0, "y0": 21.0, "x1": 34.0, "y1": 24.0},
+            "body_lines": [],
+            "pins": [],
+        }
+        value = self.printed("5V1", 32.0, 19.4)
+        pdf2kicad.assign_values(
+            {
+                "texts": [reference, value],
+                "lines": [],
+                "decoded": {"wires": []},
+            },
+            [part],
+            set(),
         )
+        self.assertEqual(part["value"], "5V1")
 
     def test_supply_without_a_name_does_not_take_the_one_of_the_last(self):
-        for name in ("+12V", "-12V"):
+        for name in ("+12V", "-12V", "12V"):
             with self.subTest(name=name):
                 self.assertEqual(
                     self.supply_ports(
@@ -4914,7 +5222,7 @@ class PowerSymbolTests(unittest.TestCase):
             sorted(sheet.lib_pins), ["power:+12V", "power:-12V", "power:VCC"]
         )
 
-    def test_drawn_sheet_is_connected_by_its_negative_supplies(self):
+    def test_drawn_sheet_is_connected_by_its_supplies(self):
         # U1 has a port turned sideways on each pin, U2 has ports of the same
         # names above and below it, and U2's input is on the net 12V.  Over
         # U2's first port is a note.
@@ -4937,23 +5245,25 @@ class PowerSymbolTests(unittest.TestCase):
                 valign={-1: "bottom", 0: "middle", 1: "top"}[dy],
             )
 
-        names = ("12V", "-12V", "+12V", "-5V_A")
+        names = ("12V", "-12V", "+12V", "-5V_A", "5V", "+5V", "3V3")
+        count = len(names)
         synthetic._orcad_box(
             sheet, "U1", "SYN-SIDES",
-            (20 * grid, 18 * grid, 26 * grid, 25 * grid),
+            (20 * grid, 18 * grid, 26 * grid, 28 * grid),
             [(str(pin), f"L{pin}", (18 * grid, (19 + pin) * grid))
-             for pin in range(1, 5)]
-            + [(str(pin + 4), f"R{pin}", (28 * grid, (19 + pin) * grid))
-               for pin in range(1, 5)],
+             for pin in range(1, count + 1)]
+            + [(str(pin + count), f"R{pin}", (28 * grid, (19 + pin) * grid))
+               for pin in range(1, count + 1)],
         )
         synthetic._orcad_box(
             sheet, "U2", "SYN-ENDS",
-            (40 * grid, 18 * grid, 64 * grid, 25 * grid),
+            (40 * grid, 18 * grid, 79 * grid, 25 * grid),
             [(str(pin), f"T{pin}", ((37 + 5 * pin) * grid, 16 * grid))
-             for pin in range(1, 5)]
-            + [(str(pin + 4), f"B{pin}", ((37 + 5 * pin) * grid, 27 * grid))
-               for pin in range(1, 5)]
-            + [("9", "IN", (66 * grid, 21 * grid))],
+             for pin in range(1, count + 1)]
+            + [(str(pin + count), f"B{pin}",
+                ((37 + 5 * pin) * grid, 27 * grid))
+               for pin in range(1, count + 1)]
+            + [("15", "IN", (81 * grid, 21 * grid))],
         )
         for pin, name in enumerate(names, 1):
             y = (19 + pin) * grid
@@ -4966,37 +5276,33 @@ class PowerSymbolTests(unittest.TestCase):
             supply(name, (37 + 5 * pin) * grid, 27 * grid, 0, 1)
         synthetic._wire(
             sheet, synthetic.ORCAD_WIRE,
-            [(66 * grid, 21 * grid), (70 * grid, 21 * grid)],
+            [(81 * grid, 21 * grid), (85 * grid, 21 * grid)],
         )
         synthetic._orcad_off_page(
-            sheet, "12V", "<2>", 70 * grid, 21 * grid, "right"
+            sheet, "12V", "<2>", 85 * grid, 21 * grid, "right"
         )
         sheet.text_at("-40C", 42 * grid, 13.5 * grid, 1.5, align="center")
 
         files, summary = pdf2kicad.convert_pdf_bytes(
-            document.tobytes(no_new_id=True), "negative.pdf"
+            document.tobytes(no_new_id=True), "supplies.pdf"
         )
         (page,) = summary["pages"]
         recovered = synthetic_checks.read_sheet(
             page["sheet_file"], files[page["sheet_file"]]
         )
         self.assertIn('(text "-40C"', recovered.text)
-        self.assertNotIn('(text "-12V"', recovered.text)
         nets = synthetic_checks.netlist([recovered])
         for pin, name in enumerate(names, 1):
-            pins = frozenset(
+            pins = {
                 (reference, str(number))
-                for reference in ("U1", "U2") for number in (pin, pin + 4)
-            )
+                for reference in ("U1", "U2")
+                for number in (pin, pin + count)
+            }
+            if name == "12V":
+                pins.add(("U2", "15"))
             with self.subTest(name=name):
-                if name != "12V":
-                    self.assertEqual(nets.get(pins), {name})
-                    continue
-                # Ports whose names begin with a digit are not read yet.
-                for net, net_names in nets.items():
-                    if net & pins:
-                        self.assertLessEqual(net_names, {name})
-        self.assertEqual(nets[frozenset({("U2", "9")})], {"12V"})
+                self.assertNotIn(f'(text "{name}"', recovered.text)
+                self.assertEqual(nets.get(frozenset(pins)), {name})
 
     def test_port_name_is_drawn_as_printed(self):
         # KiCad 10 turns the fields of a symbol at 90 or 270 degrees by 90

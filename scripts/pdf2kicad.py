@@ -83,6 +83,18 @@ LABEL_RE = re.compile(r"^[A-Za-z_+][A-Za-z0-9_./+#\-\[\]<>:]*$")
 # A Capture supply may also be named "-12V"; elsewhere, a text that begins with
 # a minus sign may be a mark, a value or a dash.
 NEGATIVE_SUPPLY_RE = re.compile(r"^-[A-Za-z0-9][A-Za-z0-9_./+#\-\[\]<>:]*$")
+# Or it is named by its voltage, whose decimal point may be a letter, alone or
+# with more to the name: "12V", "3V3_AUX", "1P8V".  Two voltages are a range,
+# or two names that run together in the PDF.
+VOLTAGE_SUPPLY_RE = re.compile(
+    r"^(?!.*V.*\dV)"
+    r"\d+(?:[._PD]\d+)?K?V(?:[A-Z0-9_]|[.\-](?=[A-Z]))*[+-]?$",
+    re.IGNORECASE,
+)
+# A voltage alone may as well be the rating or the value of a part.
+BARE_VOLTAGE_RE = re.compile(
+    r"^\d+(?:[._PD]\d+)?K?V\d*(?:AC|DC)?$", re.IGNORECASE
+)
 # Altium net and rail names may begin with a digit ("1V2_MEM", "3.3V").
 ALTIUM_NET_NAME_RE = re.compile(r"^[A-Za-z0-9_+\-][A-Za-z0-9_./+#\-\[\]<>:]*$")
 GLOBAL_LABEL_PAGE_REFERENCE_RE = pdf_dump.GLOBAL_LABEL_PAGE_REFERENCE_RE
@@ -3454,6 +3466,65 @@ def assign_values(
         paired_texts.add(key)
 
 
+def _supply_name_score(text: dict, midpoint, away) -> float | None:
+    """How far a text is from the place of a bar's name, if not too far."""
+    center = (
+        (text["x"] + text["x1"]) / 2,
+        (text["y"] + text["y1"]) / 2,
+    )
+    offset = (center[0] - midpoint[0], center[1] - midpoint[1])
+    along = offset[0] * away[0] + offset[1] * away[1]
+    across = abs(offset[0] * away[1] - offset[1] * away[0])
+    if -0.5 <= along <= 10.0 and across <= 5.0:
+        return along + across * 2.0
+    return None
+
+
+def _is_part_text(text: dict, part_texts: set[tuple]) -> bool:
+    """Whether a Capture text is a part's designator, value or parameter.
+
+    It is if a part has taken it, or by its shape; "P5V" is a supply's name.
+    """
+    value = text.get("text", "").strip()
+    return _text_key(text) in part_texts or bool(
+        REF_RE.match(value) and not value.endswith("V")
+        or not VOLTAGE_SUPPLY_RE.match(value)
+        and (PASSIVE_VALUE_RE.match(value) or _is_passive_parameter(value))
+    )
+
+
+def _part_distance(page: dict, text: dict, part_texts: set[tuple]) -> float:
+    """How far a text is from the strokes and the other texts of parts."""
+    colors = (BODY_COLOR, PIN_COLOR)
+    boxes = [
+        _bbox_for_lines([line])
+        for line in page["lines"]
+        if line.get("color") in colors
+    ]
+    boxes += [
+        _curve_bbox(curve)
+        for curve in page.get("curves", [])
+        if curve.get("color") in colors
+    ]
+    boxes += [
+        {**_bbox_for_rectangle(rectangle), side: rectangle[opposite]}
+        for rectangle in page.get("rectangles", [])
+        if rectangle.get("color") in colors
+        for side, opposite in (
+            ("x0", "x1"), ("x1", "x0"), ("y0", "y1"), ("y1", "y0")
+        )
+    ]
+    boxes += [
+        _text_bbox(other)
+        for other in page["texts"]
+        if other is not text and _is_part_text(other, part_texts)
+    ]
+    return min(
+        (_bbox_distance(_text_bbox(text), box) for box in boxes),
+        default=math.inf,
+    )
+
+
 def decode_power_ports(
     page: dict,
     wires: list[dict],
@@ -3466,6 +3537,7 @@ def decode_power_ports(
 
     ports = []
     seen = set()
+    part_texts = set(consumed_texts)
     worksheet_line_indexes = set(
         ((decoded.get("worksheet") or {}).get("line_indexes") or [])
     )
@@ -3569,6 +3641,7 @@ def decode_power_ports(
 
     # Positive rails use a short T bar and perpendicular stem.  The visible
     # power name is aligned beyond the bar, opposite the wire hotpoint.
+    bars = []
     for bar_index, bar in black_lines:
         bar_start, bar_end = _point(bar, 1), _point(bar, 2)
         bar_length = _distance(bar_start, bar_end)
@@ -3609,75 +3682,107 @@ def decode_power_ports(
             if length == 0:
                 continue
             away = (away[0] / length, away[1] / length)
-            beyond = []
-            for text in page["texts"]:
-                if (
-                    text.get("color") != "#000000"
-                    or not text.get("text", "").strip()
-                ):
-                    continue
-                center = (
-                    (text["x"] + text["x1"]) / 2,
-                    (text["y"] + text["y1"]) / 2,
-                )
-                offset = (center[0] - midpoint[0], center[1] - midpoint[1])
-                along = offset[0] * away[0] + offset[1] * away[1]
-                across = abs(offset[0] * away[1] - offset[1] * away[0])
-                if -0.5 <= along <= 10.0 and across <= 5.0:
-                    beyond.append((along + across * 2.0, text))
-            # Values, notes and net labels can begin with a minus sign, too,
-            # and the port's own name may be one that is not read ("12V"), so
-            # such a text is the name only if no other text is nearer.
-            nearest = min(
-                beyond,
-                key=lambda entry: _bbox_distance(
-                    _curve_bbox({"points": [midpoint]}), _text_bbox(entry[1])
-                ),
-                default=None,
-            )
-            if nearest and NEGATIVE_SUPPLY_RE.match(
-                nearest[1]["text"].strip()
+            bars.append((bar_index, stem_index, midpoint, hot, away))
+
+    for bar_index, stem_index, midpoint, hot, away in bars:
+        beyond = []
+        for text in page["texts"]:
+            if (
+                text.get("color") != "#000000"
+                or not text.get("text", "").strip()
             ):
-                names = [nearest]
-            else:
-                names = [
-                    entry for entry in beyond
-                    if LABEL_RE.match(entry[1]["text"].strip())
-                ]
-            names = [
-                entry for entry in names
-                if _text_key(entry[1]) not in consumed_texts
-            ]
-            if not names:
                 continue
-            _score, text = min(names, key=lambda entry: entry[0])
-            name = text["text"].upper()
-            key = (name, round(hot[0], 2), round(hot[1], 2))
-            if key not in seen:
-                if abs(away[0]) >= abs(away[1]):
-                    direction = "right" if away[0] > 0 else "left"
-                else:
-                    direction = "down" if away[1] > 0 else "up"
-                line_indexes = sorted({bar_index, stem_index})
-                ports.append(
-                    {
-                        "name": name,
-                        "point": hot,
-                        "kind": "power",
-                        "glyph": "supply",
-                        "angle": {
-                            "up": 0,
-                            "left": 90,
-                            "down": 180,
-                            "right": 270,
-                        }[direction],
-                        "text": text,
-                        "line_indexes": line_indexes,
-                    }
+            score = _supply_name_score(text, midpoint, away)
+            if score is not None:
+                beyond.append((score, text))
+
+        def distance(entry):
+            return _bbox_distance(
+                _curve_bbox({"points": [midpoint]}), _text_bbox(entry[1])
+            )
+
+        def is_voltage(entry):
+            return VOLTAGE_SUPPLY_RE.match(entry[1]["text"].strip())
+
+        # Values, notes and net labels can begin with a minus sign, too,
+        # and the port's own name may be one that is not read, so such a
+        # text is the name only if no other text is nearer.
+        nearest = min(beyond, key=distance, default=None)
+        if nearest and NEGATIVE_SUPPLY_RE.match(
+            nearest[1]["text"].strip()
+        ):
+            names = [nearest]
+        else:
+            names = [
+                entry for entry in beyond
+                if LABEL_RE.match(entry[1]["text"].strip())
+            ]
+            if any(map(is_voltage, beyond)):
+                # A voltage is the name if it is the nearest text that is
+                # neither a part's nor nearer to another bar's place for a
+                # name.  A bar beside a voltage that is not its name takes
+                # no other bar's name instead.
+                own = [
+                    entry for entry in beyond
+                    if all(
+                        score is None or score >= entry[0]
+                        for score in (
+                            _supply_name_score(entry[1], place, way)
+                            for _bar, _stem, place, _hot, way in bars
+                        )
+                    )
+                ]
+                named = min(
+                    (
+                        entry for entry in own
+                        if not _is_part_text(entry[1], part_texts)
+                        and not (
+                            BARE_VOLTAGE_RE.match(entry[1]["text"].strip())
+                            and _part_distance(page, entry[1], part_texts)
+                            <= distance(entry)
+                        )
+                    ),
+                    key=distance,
+                    default=None,
                 )
-                consumed_texts.add(_text_key(text))
-                consumed_lines.update(line_indexes)
-                seen.add(key)
+                if named and is_voltage(named):
+                    names = [named]
+                elif is_voltage(nearest):
+                    names = [entry for entry in names if entry in own]
+        names = [
+            entry for entry in names
+            if _text_key(entry[1]) not in consumed_texts
+        ]
+        if not names:
+            continue
+        _score, text = min(names, key=lambda entry: entry[0])
+        name = text["text"].upper()
+        key = (name, round(hot[0], 2), round(hot[1], 2))
+        if key not in seen:
+            if abs(away[0]) >= abs(away[1]):
+                direction = "right" if away[0] > 0 else "left"
+            else:
+                direction = "down" if away[1] > 0 else "up"
+            line_indexes = sorted({bar_index, stem_index})
+            ports.append(
+                {
+                    "name": name,
+                    "point": hot,
+                    "kind": "power",
+                    "glyph": "supply",
+                    "angle": {
+                        "up": 0,
+                        "left": 90,
+                        "down": 180,
+                        "right": 270,
+                    }[direction],
+                    "text": text,
+                    "line_indexes": line_indexes,
+                }
+            )
+            consumed_texts.add(_text_key(text))
+            consumed_lines.update(line_indexes)
+            seen.add(key)
     return ports
 
 
