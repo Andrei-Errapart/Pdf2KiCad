@@ -14146,6 +14146,68 @@ class AltiumLikeBodyDesignatorTests(unittest.TestCase):
             self._decoded(self._parts(names), (lines, rectangles, [])), names
         )
 
+    def _companions(self, xs):
+        """A resistor above each part of a row, its designator below it."""
+        return [
+            self._resistor(f"R{5 + index}", x - 6.5, 26.0, x - 5.0, 34.0,
+                           standing=True)
+            for index, x in enumerate(xs)
+        ]
+
+    def test_companions_have_designators_in_one_place_too(self):
+        # One part has no designator and took that of its companion.  The
+        # others keep their own.
+        for missing in range(4):
+            names = ["JP18", "JP19", "JP20", "JP21"]
+            names[missing] = None
+            parts = self._parts(names, "right", 14.0, 1.5)
+            others = self._companions((60.0, 74.0, 88.0, 102.0))
+            names[missing] = f"R{5 + missing}"
+            with self.subTest(missing=missing):
+                self.assertEqual(
+                    self._decoded([*parts, *others])[:4], names
+                )
+
+    def test_designator_of_a_companion_is_left_to_it(self):
+        # Two of three parts took those of their companions.
+        parts = self._parts([None, "JP19", None], "right", 14.0, 1.5)
+        others = self._companions((60.0, 74.0, 88.0))
+        self.assertEqual(self._decoded([*parts, *others]),
+                         ["R5", "JP19", "R7", None, "R6", None])
+
+    def test_two_parts_and_their_companions(self):
+        # The first part took the designator of the other one's companion.
+        parts = self._parts([None, "JP19"], "right", 14.0, 1.5)
+        others = self._companions((57.5, 71.5))
+        self.assertEqual(self._decoded([*parts, *others])[:2],
+                         ["R6", "JP19"])
+
+    def test_two_bodies_of_one_part_and_their_companions(self):
+        # The third part took the designator of its companion.
+        parts = self._parts([None] * 3, "right", 14.0)
+        parts[0][2].append(altium_text("JP19", 66.2, 38.9, 70.1, 41.2,
+                                       "#000080"))
+        others = self._companions((60.0, 74.0, 88.0))
+        self.assertEqual(self._decoded([*parts, *others])[:3],
+                         ["JP19", "JP19", "R7"])
+
+    def test_row_beside_another_body(self):
+        # Its designator is nearer to the first part of the row, which is
+        # the only one that took another's or took the next one's, too.
+        for names, pitch in ((["JP18", "JP19", "JP20"], 14.0),
+                             (["JP18", "JP19"], 8.7)):
+            with self.subTest(names=names):
+                parts = self._parts(names, "right", pitch, 1.5)
+                block = self._block("U5", 44.0, 42.0, 56.5, 38.0)
+                block[2][0]["x1"] = 58.9
+                with mock.patch.object(
+                    pdf2kicad, "_repair_neighbour_references"
+                ):
+                    before = self._decoded([*parts, block])
+                self.assertEqual([before[0], before[-1]], ["U5", "U5"])
+                self.assertEqual(self._decoded([*parts, block]),
+                                 [*names, "U5"])
+
     def test_capture_columns_are_not_touched(self):
         parts = []
         for index, name in enumerate(("JSW8", "JSW9", "JSW10")):

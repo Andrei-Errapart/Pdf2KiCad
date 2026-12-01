@@ -1731,8 +1731,8 @@ def _repair_neighbour_references(page: dict, components: list[dict]) -> None:
         if pdf_dump.is_reference_text(text, "altium", at_body=True)
     }
     for group in _like_bodies(bodies):
-        claimed = {_text_key(body["reference_text"]) for body in bodies}
-        _pair_like_bodies(group, texts, set(texts) - claimed)
+        claimed = Counter(_text_key(body["reference_text"]) for body in bodies)
+        _pair_like_bodies(group, texts, claimed)
 
 
 def _like_bodies(bodies: list[dict]) -> list[list[dict]]:
@@ -1762,7 +1762,7 @@ def _same_place(first: tuple, second: tuple) -> bool:
 
 
 def _pair_like_bodies(
-    group: list[dict], texts: dict[tuple, dict], left_over: set[tuple]
+    group: list[dict], texts: dict[tuple, dict], claimed: Counter
 ) -> None:
     """Pair the bodies of one kind; see ``_repair_neighbour_references``."""
     claims = {
@@ -1783,7 +1783,7 @@ def _pair_like_bodies(
     for column in _designator_columns(places):
         pairs = _pairs_in_common_place(column, places)
         if _take_left_over(
-            pairs, {index: claims[index] for index, _key in column}, left_over
+            pairs, {index: claims[index] for index, _key in column}, claimed
         ):
             for index, key in pairs.items():
                 group[index]["reference"] = key[0].strip()
@@ -1791,19 +1791,37 @@ def _pair_like_bodies(
 
 
 def _take_left_over(
-    pairs: dict[int, tuple], claims: dict[int, tuple], left_over: set[tuple]
+    pairs: dict[int, tuple], claims: dict[int, tuple], claimed: Counter
 ) -> bool:
     """Whether the pairs take designators left over, and leave none instead.
 
     A claim of other letters than those of the pairs does not count: that
     designator is nearer to the column than to the symbol it belongs to.
+    But it may be the body's own, and the pairs those of companions, which
+    are in the same place at every body, too.  So fewer bodies may give up
+    such a claim, if no other body has the same, than one of the letters of
+    the pairs.  ``claimed`` counts the claims of all bodies of the page.
     """
     letters = {_designator_letters(key) for key in pairs.values()}
     before, after = (
         {key for key in taken.values() if _designator_letters(key) in letters}
         for taken in (claims, {**claims, **pairs})
     )
-    return before < after and after - before <= left_over
+    given_up = [
+        claims[index] for index, key in pairs.items() if claims[index] != key
+    ]
+    moved = [key for key in given_up if _designator_letters(key) in letters]
+    lost = [
+        key
+        for key in given_up
+        if _designator_letters(key) not in letters
+        and given_up.count(key) == claimed[key]
+    ]
+    return (
+        before < after
+        and not any(claimed[key] for key in after - before)
+        and (not lost or len(lost) < len(moved))
+    )
 
 
 def _designator_letters(key: tuple) -> str:
