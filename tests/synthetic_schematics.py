@@ -401,6 +401,22 @@ def _orcad_box(
     sheet.text_at(value, x0, y1 + 0.6, 1.5, valign="top")
 
 
+def _orcad_link(
+    sheet: _Sheet, reference: str, value: str, left: float, y: float
+) -> None:
+    """A lying link, its designator and value below it, its pin hot points
+    at ``(left, y)`` and ``(left + 5 G, y)``."""
+    x0, x1 = left + G, left + 4 * G
+    y1 = y + G / 2
+    sheet.rect(x0, y - G / 2, x1, y1, color=ORCAD_BODY, width=0.15)
+    for number, hot, other in (("1", left, x0), ("2", x1 + G, x1)):
+        sheet.line(ORCAD_PIN, hot, y, other, y)
+        sheet.text_at(number, (hot + other) / 2, y - 0.35, 1.27,
+                      align="center", valign="bottom")
+    sheet.text_at(reference, x0, y1 + 0.4, 1.5, valign="top")
+    sheet.text_at(value, x0, y1 + 2.5, 1.5, valign="top")
+
+
 def _orcad_vertical_resistor(
     sheet: _Sheet, reference: str, value: str, x: float, top: float,
     *, outline: str = "lines",
@@ -532,7 +548,9 @@ def orcad_schematic() -> SyntheticSchematic:
     Page 2, an output stage: the off-page signal enters unit B of U1, wired
     as a follower into a driver U2 whose two outputs run over a bus, through
     four bus entries, to a receiver U3; U3's spare output has a no-connect
-    marker.  U2 takes the same supply and ground as page 1.
+    marker.  U2 takes the same supply and ground as page 1.  The links JSW1
+    to JSW3, on the same bus members, stand in a column, their designators
+    below them and nearer to the next one.
     """
     document = fitz.open()
     document.set_metadata({
@@ -636,6 +654,14 @@ def orcad_schematic() -> SyntheticSchematic:
         ("3", "SPARE", (64 * G, 30 * G)),
     ])
     _orcad_no_connect(sheet, 64 * G, 30 * G)
+    # The column of links; the first two are joined on the right.
+    for reference, row, name in (
+        ("JSW1", 42, "SYN_D0"), ("JSW2", 45, "SYN_D1"), ("JSW3", 48, "SYN_D1"),
+    ):
+        _wire(sheet, ORCAD_WIRE, [(14 * G, row * G), (20 * G, row * G)])
+        _orcad_label(sheet, name, 14.5 * G, row * G)
+        _orcad_link(sheet, reference, f"SYN-LINK-{row}", 20 * G, row * G)
+    _wire(sheet, ORCAD_WIRE, [(25 * G, 42 * G), (25 * G, 45 * G)])
 
     parts = {
         "R1": Part("47K", ("1", "2")),
@@ -646,6 +672,9 @@ def orcad_schematic() -> SyntheticSchematic:
         "U1": Part("SYN-OPAMP", ("1", "2", "3", "5", "6", "7"), units=2),
         "U2": Part("SYN-DRV", ("1", "2", "3", "4", "5")),
         "U3": Part("SYN-RCV", ("1", "2", "3")),
+        "JSW1": Part("SYN-LINK-42", ("1", "2")),
+        "JSW2": Part("SYN-LINK-45", ("1", "2")),
+        "JSW3": Part("SYN-LINK-48", ("1", "2")),
     }
     nets, names = _nets(parts, [
         ("VSYN_3V3", [("R1", "1"), ("U2", "4")]),
@@ -654,8 +683,9 @@ def orcad_schematic() -> SyntheticSchematic:
         ("SYN_FB", [("U1", "2"), ("R3", "1"), ("R4", "1")]),
         ("SYN_SIGNAL", [("U1", "1"), ("R3", "2"), ("U1", "5")]),
         (None, [("U1", "6"), ("U1", "7"), ("U2", "1")]),
-        ("SYN_D0", [("U2", "2"), ("U3", "1")]),
-        ("SYN_D1", [("U2", "3"), ("U3", "2")]),
+        ("SYN_D0", [("U2", "2"), ("U3", "1"), ("JSW1", "1")]),
+        ("SYN_D1", [("U2", "3"), ("U3", "2"), ("JSW2", "1"), ("JSW3", "1")]),
+        (None, [("JSW1", "2"), ("JSW2", "2")]),
     ])
     sheets = (
         SheetExpectation(
@@ -669,7 +699,7 @@ def orcad_schematic() -> SyntheticSchematic:
             "02_Synthetic_Output_Stage", fields_2,
             power=("GND", "VSYN_3V3"),
             global_labels=("SYN_SIGNAL",),
-            local_labels=("SYN_D0", "SYN_D0", "SYN_D1", "SYN_D1"),
+            local_labels=("SYN_D0",) * 3 + ("SYN_D1",) * 4,
             junctions=((29 * G, 26 * G),),
             no_connects=((64 * G, 30 * G),),
             buses=1,

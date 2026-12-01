@@ -52,7 +52,7 @@ that several bodies claim stays with one that has pins, or else with the
 nearest; the other pinless bodies, such as block-diagram boxes, stay graphics.
 A body with more pins than its designator allows gives it up to a nearer symbol
 that it fits and that has none, and stays graphics unless another designator is
-at hand. Like Altium bodies in a column or row have their designators in the
+at hand. Like bodies in a column or row have their designators in the
 same place, so bodies that would take their neighbors' get those printed there.
 A pin number is read beside its pin or, as some connector symbols
 print it, inside the body on the pin's row. A pin too short for its number is

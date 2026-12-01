@@ -14600,26 +14600,289 @@ class AltiumLikeBodyDesignatorTests(unittest.TestCase):
                 self.assertEqual(self._decoded([*parts, block]),
                                  [*names, "U5"])
 
-    def test_capture_columns_are_not_touched(self):
-        parts = []
-        for index, name in enumerate(("JSW8", "JSW9", "JSW10")):
-            y = 40.0 + 6.6 * index
-            parts.append((
-                [altium_line(pdf2kicad.PIN_COLOR, x, y + 1.2, x1, y + 1.2)
-                 for x, x1 in ((60.0, 54.9), (66.1, 71.2))],
-                [{"x0": 60.0, "y0": y, "x1": 66.1, "y1": y + 2.4,
-                  "color": pdf2kicad.BODY_COLOR, "fill": None,
-                  "width": 0.25}],
-                [altium_text(name, 59.9, y + 3.7, 65.1, y + 6.0, "#000000")],
-            ))
-        page = self._page(parts)
-        del page["flavor"]
-        page["decoded"] = pdf_dump.decode_page(page)
-        self.assertEqual(
-            sorted(part["reference"]
-                   for part in pdf2kicad.decode_page(page)["components"]),
-            ["JSW8", "JSW8", "JSW9"],
+
+class CaptureLikeBodyDesignatorTests(unittest.TestCase):
+    """Like parts in a column or row of a Capture sheet (Pdf2KiCad-8hi)."""
+
+    G = 2.54
+
+    @staticmethod
+    def _text(value, x, y, **extra):
+        return {"text": value, "x": x, "y": y, "x1": x + 1.1 * len(value),
+                "y1": y + 1.9, "size": 1.7, "angle": 0, "color": "#000000",
+                **extra}
+
+    def _box(self, x0, y0, x1, y1, pins, strokes=False):
+        """A body with pins, each given by its side and offset."""
+        lines = [
+            line(pdf2kicad.PIN_COLOR, *{
+                "left": (x0, y0 + offset, x0 - self.G, y0 + offset),
+                "right": (x1, y0 + offset, x1 + self.G, y0 + offset),
+                "top": (x0 + offset, y0, x0 + offset, y0 - self.G),
+                "bottom": (x0 + offset, y1, x0 + offset, y1 + self.G),
+            }[side])
+            for side, offset in pins
+        ]
+        if not strokes:
+            return lines, [{"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                            "color": pdf2kicad.BODY_COLOR, "fill": None,
+                            "width": 0.2}]
+        return lines + [
+            line(pdf2kicad.BODY_COLOR, *stroke)
+            for stroke in ((x0, y0, x1, y0), (x1, y0, x1, y1),
+                           (x1, y1, x0, y1), (x0, y1, x0, y0))
+        ], []
+
+    def _part(self, reference, x, y, place="below", gap=0.9, **box):
+        """A body with a pin at either end: lines, rectangles, texts."""
+        lying = place in ("below", "above")
+        width, height = (3 * self.G, self.G) if lying else (self.G, 3 * self.G)
+        lines, rectangles = self._box(
+            x, y, x + width, y + height,
+            [(side, self.G / 2)
+             for side in (("left", "right") if lying else ("top", "bottom"))],
+            **box,
         )
+        size = 1.1 * len(reference or "")
+        at = {
+            "below": (x, y + height + gap),
+            "above": (x, y - gap - 1.9),
+            "right": (x + width + gap, y + self.G),
+            "left": (x - gap - size, y + self.G),
+        }[place]
+        return (lines, rectangles,
+                [self._text(reference, *at)] if reference else [])
+
+    def _parts(self, references, place="below", pitch=None, gap=0.9, **box):
+        """Like parts one after the other; None is one without a name."""
+        lying = place in ("below", "above")
+        pitch = pitch or (7.62 if lying else 10.16)
+        return [
+            self._part(reference, 60.0 + (0.0 if lying else pitch * index),
+                       40.0 + (pitch * index if lying else 0.0), place, gap,
+                       **box)
+            for index, reference in enumerate(references)
+        ]
+
+    def _resistor(self, reference, x, y, text_x, text_y):
+        """A standing resistor, drawn in strokes, and its designator."""
+        points = [(x, y + 2.5), (x + 0.8, y + 3.2), (x - 0.8, y + 4.5),
+                  (x + 0.8, y + 5.8), (x - 0.8, y + 7.0), (x, y + 7.6)]
+        return [
+            line(pdf2kicad.PIN_COLOR, x, y, x, y + 2.5),
+            line(pdf2kicad.PIN_COLOR, x, y + 7.6, x, y + 10.1),
+            *(line(pdf2kicad.BODY_COLOR, *start, *end)
+              for start, end in zip(points, points[1:])),
+        ], [], [self._text(reference, text_x, text_y)]
+
+    @staticmethod
+    def _semantic(parts, *others):
+        page = copy.deepcopy({
+            "width": 297.0, "height": 210.0, "curves": [],
+            "lines": [line for part in (*parts, *others) for line in part[0]],
+            "rectangles": [box for part in (*parts, *others)
+                           for box in part[1]],
+            "texts": [text for part in (*parts, *others) for text in part[2]],
+        })
+        page["decoded"] = pdf_dump.decode_page(page)
+        return pdf2kicad.decode_page(page)
+
+    @staticmethod
+    def _components(semantic, parts):
+        """The component of each part, by where its pins end."""
+        found = []
+        for part in parts:
+            ends = {(round(stroke["x2"], 2), round(stroke["y2"], 2))
+                    for stroke in part[0]
+                    if stroke["color"] == pdf2kicad.PIN_COLOR}
+            found.append(next((
+                component for component in semantic["components"]
+                if ends & {(round(pin["hot"]["x"], 2),
+                            round(pin["hot"]["y"], 2))
+                           for pin in component["pins"]}
+            ), None))
+        return found
+
+    def _decoded(self, parts, *others):
+        return [
+            component and component["reference"]
+            for component in self._components(
+                self._semantic(parts, *others), parts
+            )
+        ]
+
+    def test_each_has_its_own_designator(self):
+        names = ["JSW8", "JSW9", "JSW10", "JSW11"]
+        for place, pitch, gap in (("below", 7.62, 0.9), ("above", 10.16, 4.2),
+                                  ("right", 10.16, 1.3), ("left", 10.16, 1.3)):
+            for count in (2, 3, 4):
+                for strokes in (False, True):
+                    with self.subTest(place=place, count=count,
+                                      strokes=strokes):
+                        self.assertEqual(
+                            self._decoded(self._parts(
+                                names[:count], place, pitch, gap,
+                                strokes=strokes,
+                            )),
+                            names[:count],
+                        )
+
+    def test_rotated_designators(self):
+        # Reading up, between the bodies of a row, nearer to the next one.
+        parts = self._parts(["JSW8", "JSW9", "JSW10"], "right", 7.62)
+        for _lines, (box,), (text,) in parts:
+            size = text["x1"] - text["x"]
+            text.update(x=box["x1"] + 1.8, x1=box["x1"] + 3.7,
+                        y=box["y1"] - size, y1=box["y1"], angle=90)
+        self.assertEqual(self._decoded(parts), ["JSW8", "JSW9", "JSW10"])
+
+    def test_printed_small(self):
+        # An A1 sheet on A4.
+        names = [f"JSW{index}" for index in range(8, 20)]
+        parts = self._parts(names)
+        for lines, boxes, texts in parts:
+            for shape in (*lines, *boxes, *texts):
+                for key in ("x", "y", "x0", "y0", "x1", "y1", "x2", "y2"):
+                    if key in shape:
+                        shape[key] = round(0.85 * shape[key], 3)
+        self.assertEqual(self._decoded(parts), names)
+
+    def test_values_go_with_the_designators(self):
+        names = ["JSW8", "JSW9", "JSW10"]
+        values = ["HDR-21P", "HDR-34P", "HDR-55P"]
+        parts = self._parts(names, pitch=8.5)
+        for (_lines, _boxes, texts), value in zip(parts, values):
+            texts.append(self._text(value, texts[0]["x"], texts[0]["y1"]))
+        components = self._components(self._semantic(parts), parts)
+        self.assertEqual(
+            [(part["reference"], part["value"]) for part in components],
+            list(zip(names, values)),
+        )
+
+    def test_every_designator_is_consumed(self):
+        names = ["JSW8", "JSW9", "JSW10"]
+        semantic = self._semantic(self._parts(names))
+        self.assertEqual(
+            sorted((part["reference"], part["reference_text"]["text"],
+                    len(part["pins"])) for part in semantic["components"]),
+            [("JSW10", "JSW10", 2), ("JSW8", "JSW8", 2), ("JSW9", "JSW9", 2)],
+        )
+        self.assertLessEqual(set(names),
+                             {key[0] for key in semantic["consumed_texts"]})
+
+    def test_pins_are_not_numbered_with_the_designator(self):
+        # They have no printed numbers, and the designator is left of the
+        # lower pin.
+        names = ["F2", "F3", "F4"]
+        parts = []
+        for index, name in enumerate(names):
+            y = 40.0 + 13.97 * index
+            lines, rectangles, _texts = self._part(None, 60.0, y, "right")
+            parts.append((lines, rectangles,
+                          [self._text(name, 58.8, y + 7.9)]))
+        components = self._components(self._semantic(parts), parts)
+        self.assertEqual(
+            [(part["reference"],
+              sorted((pin["number"], pin.get("number_text"))
+                     for pin in part["pins"]))
+             for part in components],
+            [(name, [("1", None), ("2", None)]) for name in names],
+        )
+
+    def test_sections_of_one_part(self):
+        names = ["U4A", "U4B", "U4C"]
+        semantic = self._semantic(self._parts(names))
+        self.assertEqual(
+            sorted(part["reference"] for part in semantic["components"]),
+            names,
+        )
+        groups = pdf2kicad.detect_multi_units([semantic])
+        self.assertEqual(
+            [member["unit"] for member in groups["U4"]], [1, 2, 3]
+        )
+
+    def test_sections_that_repeat_the_designator(self):
+        names = ["U4", "U4", "U5", "U5"]
+        self.assertEqual(self._decoded(self._parts(names)), names)
+
+    def test_boxes_of_one_part_share_its_designator(self):
+        # Connectors drawn as a box for each pin, with the designator above
+        # the first one.
+        parts = []
+        for index in range(9):
+            y = 40.0 + 2.54 * (index + 4 * (index // 3))
+            lines, rectangles = self._box(60.0, y, 62.54, y + 2.54,
+                                          [("left", 1.27)])
+            texts = [] if index % 3 else [
+                self._text(f"J{4 + index // 3}", 60.0, y - 2.4)
+            ]
+            parts.append((lines, rectangles, texts))
+        self.assertEqual(self._decoded(parts),
+                         ["J4"] * 3 + ["J5"] * 3 + ["J6"] * 3)
+
+    def test_bodies_of_one_part_share_its_designator(self):
+        for place, at in (("below", (0.0, 7.62)), ("above", (0.0, 7.62)),
+                          ("right", (10.16, 0.0))):
+            with self.subTest(place=place):
+                one = self._part("U4", 60.0, 40.0, place)
+                two = self._part(None, 60.0 + at[0], 40.0 + at[1], place)
+                three = self._part("U5", 130.0, 40.0, place)
+                self.assertEqual(self._decoded([one, two, three]),
+                                 ["U4", "U4", "U5"])
+
+    def test_pin_numbers_like_designators_are_not_taken(self):
+        # Two boxes of one part, whose pins are numbered as the balls of a
+        # package are.
+        parts = []
+        for x, number in ((60.0, "U7"), (77.8, "U9")):
+            lines, rectangles = self._box(x, 40.0, x + 12.7, 52.7,
+                                          [("left", 10.2), ("right", 10.2)])
+            parts.append((lines, rectangles,
+                          [self._text(number, x - 2.4, 48.0)]))
+        parts[0][2].append(self._text("U4", 70.5, 37.5))
+        self.assertEqual(self._decoded(parts), ["U4", "U4"])
+
+    def test_one_without_a_designator(self):
+        # The others are right, or as they were.
+        names = ["JSW8", "JSW9", "JSW10", "JSW11", "JSW12"]
+        for missing in range(5):
+            with self.subTest(missing=missing):
+                parts = self._parts([
+                    None if index == missing else name
+                    for index, name in enumerate(names)
+                ])
+                found = self._decoded(parts)
+                with mock.patch.object(
+                    pdf2kicad, "_repair_neighbour_references"
+                ):
+                    before = self._decoded(parts)
+                self.assertEqual(found[missing + 1:], names[missing + 1:])
+                self.assertEqual(found[:missing + 1], before[:missing + 1])
+
+    def test_row_beside_a_resistor(self):
+        # Its designator is nearer to the first part of the row.
+        names = ["JSW18", "JSW19", "JSW20"]
+        parts = self._parts(names, "right", 10.16, 1.3)
+        resistor = self._resistor("R5", 55.0, 40.0, 56.2, 41.6)
+        self.assertEqual(self._decoded([*parts, resistor]), [*names, "R5"])
+
+    def test_companions_have_designators_in_one_place_too(self):
+        # A resistor above each part of a row, its designator below it.  One
+        # part has no designator and took that of its resistor.  The others
+        # keep their own.
+        for missing in range(4):
+            names = ["JSW18", "JSW19", "JSW20", "JSW21"]
+            names[missing] = None
+            parts = self._parts(names, "right", 13.5)
+            others = [
+                self._resistor(f"R{5 + index}", x - 5.5, 24.0, x - 4.5, 35.0)
+                for index, x in enumerate((60.0, 73.5, 87.0, 100.5))
+            ]
+            names[missing] = f"R{5 + missing}"
+            with self.subTest(missing=missing):
+                self.assertEqual(
+                    self._decoded([*parts, *others])[:4], names
+                )
 
 
 class AltiumPinLabelTests(unittest.TestCase):

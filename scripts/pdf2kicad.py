@@ -1724,8 +1724,6 @@ def _repair_neighbour_references(page: dict, components: list[dict]) -> None:
     is done only if it takes designators that are left over, and leaves
     none over instead.  A body without one there keeps the one it has.
     """
-    if page.get("flavor") != "altium":
-        return
     bodies = [
         component
         for component in components
@@ -1734,7 +1732,7 @@ def _repair_neighbour_references(page: dict, components: list[dict]) -> None:
     texts = {
         _text_key(text): text
         for text in page["texts"]
-        if pdf_dump.is_reference_text(text, "altium", at_body=True)
+        if pdf_dump.is_reference_text(text, page.get("flavor"), at_body=True)
     }
     for group in _like_bodies(bodies):
         claimed = Counter(_text_key(body["reference_text"]) for body in bodies)
@@ -1794,6 +1792,11 @@ def _pair_like_bodies(
             for index, key in pairs.items():
                 group[index]["reference"] = key[0].strip()
                 group[index]["reference_text"] = texts[key]
+                for pin in group[index]["pins"]:
+                    number_text = pin.get("number_text")
+                    if number_text and _text_key(number_text) == key:
+                        # Capture prints both in black.
+                        del pin["number"], pin["number_text"]
 
 
 def _take_left_over(
@@ -1878,15 +1881,29 @@ def _pairs_in_common_place(
     There are none if bodies are paired differently by another place where
     as many have one.
     """
-    pairings = [
-        {
-            index: key
-            for index, key in column
-            if _same_place(places[index, key][part], places[pair][part])
-        }
-        for pair in column
-        for part in range(3)
-    ]
+    pairings = []
+    size = 2 * DESIGNATOR_PLACE_TOL
+    for part in range(3):
+        # Pairs in the same place are in one cell or in two that touch.
+        cells: dict[tuple, list[int]] = {}
+        for item, pair in enumerate(column):
+            x, y = places[pair][part]
+            cells.setdefault((x // size, y // size), []).append(item)
+        for pair in column:
+            x, y = places[pair][part]
+            near = sorted(
+                item
+                for cell in itertools.product(
+                    (x // size - 1, x // size, x // size + 1),
+                    (y // size - 1, y // size, y // size + 1),
+                )
+                for item in cells.get(cell, ())
+            )
+            pairings.append(dict(
+                column[item]
+                for item in near
+                if _same_place(places[column[item]][part], (x, y))
+            ))
     best = max(pairings, key=len)
     if any(
         len(pairing) == len(best) and pairing != best for pairing in pairings
