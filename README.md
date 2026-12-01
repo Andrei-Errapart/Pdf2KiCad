@@ -70,7 +70,8 @@ earth styles). Colors a PDF/A re-encoder has moved a few steps off this palette
 (for example `#000080` to `#000081`) are snapped back onto it. Fully
 transparent marker text is dropped, coalesced designator/value spans are split
 (`R5 0R`, `TP3TP4`, and a parameter printed above the designator and fused to
-it, `1%R12` or `10K1%R34`), and coordinates are snapped to a 0.05 mm grid to
+it, `1%R12` or `10K1%R34`, or, beside a symbol's pin, a tolerance with a space
+between, `1% R12`), and coordinates are snapped to a 0.05 mm grid to
 absorb the generator's float noise; coordinates within 0.02 mm of each other
 snap to the same grid point. Designators follow the Altium prefix list, which
 adds relays (`K1A`), board-to-board connectors (`JM1`), jumpers, mounting

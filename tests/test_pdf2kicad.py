@@ -6901,6 +6901,133 @@ class AltiumMergedSpanTests(unittest.TestCase):
                 pdf2kicad._split_parameter_reference(value), value
             )
 
+    @staticmethod
+    def _note_page(note, pin_at=None, font="Times New Roman"):
+        # A text 2 mm wide per letter, and a symbol's pin, below its end.
+        x, y = pin_at or (28.0 + 2.0 * len(note), 44.0)
+        return altium_page(
+            lines=[altium_line(pdf2kicad.PIN_COLOR, x, y, x + 2.54, y)],
+            texts=[altium_text(note, 30.0, 40.0, 30.0 + 2.0 * len(note),
+                               42.28, "#000000", font=font)],
+        )
+
+    def _split(self, page):
+        pdf2kicad._split_merged_reference_values(page)
+        return [text["text"] for text in page["texts"]]
+
+    def test_parameters_and_reference_split_at_their_spaces(self):
+        # PyMuPDF joins texts that do not quite meet with a space; the parts
+        # keep their places on both sides of it.
+        for note, places in (
+            ("5% R3", {"5%": (0, 2), "R3": (3, 5)}),
+            ("2.5 % C21B", {"2.5 %": (0, 5), "C21B": (6, 10)}),
+            ("+5%  L6", {"+5%": (0, 3), "L6": (5, 7)}),
+            ("47K 5% R12", {"47K": (0, 3), "5%": (4, 6), "R12": (7, 10)}),
+            ("4K7  1% R9", {"4K7": (0, 3), "1%": (5, 7), "R9": (8, 10)}),
+            ("22 nF 10% C5",
+             {"22 nF": (0, 5), "10%": (6, 9), "C5": (10, 12)}),
+            ("600R 25% FB2",
+             {"600R": (0, 4), "25%": (5, 8), "FB2": (9, 12)}),
+            ("330 1%R11", {"330": (0, 3), "1%": (4, 6), "R11": (6, 9)}),
+        ):
+            with self.subTest(note=note):
+                page = self._note_page(note)
+                merged = dict(page["texts"][0])
+                self.assertEqual(self._split(page), list(places))
+                for text, (start, end) in zip(page["texts"],
+                                              places.values()):
+                    self.assertEqual(text, {
+                        **merged, "text": text["text"],
+                        "x": 30.0 + 2.0 * start, "x1": 30.0 + 2.0 * end,
+                    })
+
+    def test_notes_at_a_symbol_are_not_split_at_their_spaces(self):
+        for note in (
+            # Words, or anything but a passive's designator, at the end.
+            "5% R2R ladder", "see 1% R14", "1% R14 or R15", "10% C",
+            "1% R14 R15", "1%, R14", "R 1% R14", "1% R14,", "1% r14",
+            "5% D3", "2% U4", "100% S1", "20% X7",
+            # A dielectric.
+            "5% C0G", "47pF 5% C0G", "10% X7R",
+            # No tolerance, or a value that is none.
+            "USB 3.0 C4", "3.3V L1", "10K R8", "0603 C4", "% R4", "1 R4",
+            "12MHz 1% C4", "16V 10% C4", "x2 1% R4", "(R14) 1% R15",
+            "10K 1% 0603 R8", "1% 10K R8", "10K and 1% R8", "10K R7 1% R8",
+        ):
+            with self.subTest(note=note):
+                page = self._note_page(note)
+                before = copy.deepcopy(page["texts"])
+                self._split(page)
+                self.assertEqual(page["texts"], before)
+
+    def test_designator_ahead_of_other_texts_is_split_as_before(self):
+        for note, parts in (("R5 0R", ["R5", "0R"]),
+                            ("R5 1% R6", ["R5", "1% R6"]),
+                            ("R5 R6", ["R5", "R6"])):
+            with self.subTest(note=note):
+                self.assertEqual(self._split(self._note_page(note)), parts)
+
+    def test_text_that_can_be_no_designator_is_not_split_at_a_space(self):
+        # Designators are printed in Times New Roman; pin names are marked.
+        page = self._note_page("1% R14", font="Arial")
+        self.assertEqual(self._split(page), ["1% R14"])
+        page = self._note_page("1% R14")
+        page["texts"][0]["pin_label"] = True
+        self.assertEqual(self._split(page), ["1% R14"])
+        # Nor is one on a Capture sheet.
+        page = self._note_page("1% R14")
+        del page["flavor"]
+        self.assertEqual(self._split(page), ["1% R14"])
+
+    def test_note_without_a_symbol_beside_it_is_not_split_at_a_space(self):
+        # The designator begins at 36 mm and ends at 42 mm.
+        for pin_at, parts in (
+            ((36.0, 48.0), ["1%", "R14"]), ((36.0, 49.0), ["1% R14"]),
+            ((47.0, 41.0), ["1%", "R14"]), ((49.0, 41.0), ["1% R14"]),
+            # Beside the tolerance, but not beside the designator.
+            ((26.0, 41.0), ["1% R14"]),
+        ):
+            with self.subTest(pin_at=pin_at):
+                page = self._note_page("1% R14", pin_at)
+                self.assertEqual(self._split(page), parts)
+        # A wire or a drawn line is no symbol.
+        for color in (pdf2kicad.WIRE_COLOR, pdf2kicad.BODY_COLOR):
+            with self.subTest(color=color):
+                page = self._note_page("1% R14")
+                page["lines"][0]["color"] = color
+                self.assertEqual(self._split(page), ["1% R14"])
+
+    def test_note_on_a_sheet_stays_one_text(self):
+        # A wire, and a resistor that has its designator and value.
+        page = altium_page(
+            lines=[
+                altium_line("#000080", 20.0, 150.0, 60.0, 150.0),
+                altium_line("#0000ff", 100.0, 60.0, 105.0, 60.0),
+                altium_line("#0000ff", 105.0, 60.0, 105.0, 61.5),
+                altium_line("#0000ff", 105.0, 61.5, 100.0, 61.5),
+                altium_line("#0000ff", 100.0, 61.5, 100.0, 60.0),
+                altium_line("#000000", 100.0, 60.75, 97.46, 60.75),
+                altium_line("#000000", 105.0, 60.75, 107.54, 60.75),
+            ],
+            texts=[
+                altium_text("R5", 100.0, 57.0, 102.7, 59.28, "#000080"),
+                altium_text("10K", 100.0, 62.0, 104.2, 64.28, "#000080"),
+                altium_text("1% R14", 100.0, 80.0, 107.4, 82.28, "#000080"),
+            ],
+        )
+        semantic = decode_altium_page(page)
+        self.assertEqual(
+            [(part["reference"], part["value"], len(part["pins"]))
+             for part in semantic["components"]],
+            [("R5", "10K", 2)],
+        )
+        (note,) = [
+            text for text in page["texts"]
+            if pdf2kicad._text_key(text) not in semantic["consumed_texts"]
+        ]
+        self.assertEqual((note["text"], note["x"], note["x1"]),
+                         ("1% R14", 100.0, 107.4))
+
 
 class TurnedMergedSpanTests(unittest.TestCase):
     """Merged spans whose text reads upwards, leftwards or downwards."""
@@ -7076,6 +7203,83 @@ class TurnedMergedSpanTests(unittest.TestCase):
                 self.assert_reach(angle, part["value_text"], cut, total)
                 self.assertEqual(part["reference_text"]["angle"], angle)
                 self.assertEqual(part["value_text"]["angle"], angle)
+
+    # A resistor lying along its texts, its body from 3.0 to 8.0 mm.
+    RESISTOR = [
+        ((3.0, 1.2), (8.0, 1.2), (0, 0, 1)),
+        ((8.0, 1.2), (8.0, 2.7), (0, 0, 1)),
+        ((8.0, 2.7), (3.0, 2.7), (0, 0, 1)),
+        ((3.0, 2.7), (3.0, 1.2), (0, 0, 1)),
+        ((3.0, 1.95), (0.5, 1.95), (0, 0, 0)),
+        ((8.0, 1.95), (10.5, 1.95), (0, 0, 0)),
+        ((0.5, 1.95), (-9.5, 1.95), NAVY),
+        ((10.5, 1.95), (20.5, 1.95), NAVY),
+    ]
+
+    def assert_resistor(self, angle, semantic, reference, value):
+        (part,) = semantic["components"]
+        self.assertEqual((part["reference"], part["value"]),
+                         (reference, value))
+        self.assertEqual(len(part["pins"]), 2)
+        for along in (0.5, 10.5):
+            hot = self.at(angle, along, 1.95)
+            self.assertEqual(
+                sum(math.dist((pin["hot"]["x"], pin["hot"]["y"]), hot) < 0.1
+                    for pin in part["pins"]),
+                1,
+            )
+        self.assertEqual(part["reference_text"]["angle"], angle)
+        self.assertEqual(part["value_text"]["angle"], angle)
+        return part
+
+    def test_designator_and_value_are_split_off_a_tolerance(self):
+        for angle in self.ANGLES:
+            with self.subTest(angle=angle):
+                page, semantic = self.decode(
+                    self.sheet(angle, ("10K ", "1% ", "R8"),
+                               strokes=self.RESISTOR),
+                    "10K 1% R8",
+                )
+                part = self.assert_resistor(angle, semantic, "R8", "10K")
+                letter = self.width("10K 1% R8") / 9
+                self.assert_reach(angle, part["value_text"], 0.0, 3 * letter)
+                self.assert_reach(angle, part["reference_text"],
+                                  7 * letter, 9 * letter)
+                (rest,) = [
+                    text for text in page["texts"]
+                    if pdf2kicad._text_key(text)
+                    not in semantic["consumed_texts"]
+                ]
+                self.assertEqual((rest["text"], rest["angle"]),
+                                 ("1%", angle))
+                self.assert_reach(angle, rest, 4 * letter, 6 * letter)
+
+    def test_designator_is_split_off_a_tolerance_beside_it(self):
+        # Two texts with a gap in which PyMuPDF puts a space, the tolerance
+        # level with the designator or half a line above it.
+        for angle in self.ANGLES:
+            for raised in (0.0, 1.27):
+                with self.subTest(angle=angle, raised=raised):
+                    page = self.sheet(angle, (), strokes=self.RESISTOR)
+                    for text, along, below in (
+                        ("1%", 0.4, -raised),
+                        ("R7", 0.4 + self.width("1%") + 0.5, 0.0),
+                        ("33R", 3.0, 5.0),
+                    ):
+                        page.insert_text(
+                            fitz.Point(*self.at(angle, along, below))
+                            * self.MM,
+                            text, fontname="tiro", fontsize=2.28 * self.MM,
+                            color=self.NAVY, rotate=angle,
+                        )
+                    dumped = pdf_dump.dump_page(page, raw=False, decode=True,
+                                                flavor="altium")
+                    self.assertEqual(
+                        [text["text"] for text in dumped["texts"]],
+                        ["1% R7", "33R"],
+                    )
+                    semantic = pdf2kicad.decode_page(dumped)
+                    self.assert_resistor(angle, semantic, "R7", "33R")
 
     def test_capture_test_point_is_kept_ahead_of_its_value(self):
         for angle in self.ANGLES:

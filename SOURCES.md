@@ -91,12 +91,13 @@ Everything not attributed below is invented:
   "pdf2kicad: keep the scale of Altium sheets on every paper",
   "pdf2kicad: draw power port names as they are printed", "pdf2kicad:
   place vertical residual texts in their boxes", "pdf2kicad: keep the
-  pin numbers of upright stock passives" (L2) and "pdf2kicad: keep
-  Altium power ports on pins of unrecovered parts";
+  pin numbers of upright stock passives" (L2), "pdf2kicad: keep
+  Altium power ports on pins of unrecovered parts" and "pdf2kicad: split
+  a designator off a spaced tolerance" (R14);
   beads Pdf2KiCad-90z and -01x (the not-fitted R23/R24 on page 9), -9i6
   (the J3 jumper, D1.1/D4.2 and RD_C_P notes),
-  -1ul, -7tl, -vqz, -5bh, -zqh, -rq5, -w3f, -zau, -0ly, -d2u, -g8o, -a03
-  and -26t; the design document
+  -1ul, -7tl, -vqz, -5bh, -zqh, -rq5, -w3f, -zau, -0ly, -d2u, -g8o, -a03,
+  -26t and -87h; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`.
 
 ### WeAct STM32G474 core board V10, WeAct Studio

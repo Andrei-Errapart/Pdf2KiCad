@@ -468,6 +468,43 @@ def _is_consolas_passive_value(text: dict, page: dict) -> bool:
     return not _point_in_bbox(center, pdf_dump._altium_titleblock_bbox(page))
 
 
+# A tolerance, perhaps after a value, and a passive's designator:
+# 1% R12, 10K 1% R34.
+SPACED_PARAMETER_REFERENCE_RE = re.compile(
+    r"(?:(\S.*?)(\s+))?([+-]?\d+(?:\.\d+)?\s?%)(\s*)((?:FB|R|C|L)\d+[A-Z]?)"
+)
+
+
+def _split_spaced_parameter_reference(
+    text: dict, page: dict
+) -> tuple[str, ...] | None:
+    """Split an Altium span whose designator follows spaced parameters.
+
+    Where a tolerance and the designator beside or below it do not quite
+    meet, PyMuPDF merges them too, with a space (``1% R12``), and a value
+    before the tolerance likewise (``10K 1% R34``).  A note can read the
+    same, so a symbol's pin has to be as near as one may be to its
+    designator.  The spaces are parts, too.
+    """
+    match = SPACED_PARAMETER_REFERENCE_RE.fullmatch(
+        text.get("text", "").strip()
+    )
+    if not match or (match[1] and not PASSIVE_VALUE_RE.fullmatch(match[1])):
+        return None
+    parts = tuple(part for part in match.groups() if part)
+    reference = _split_text_span(text, parts)[-1]
+    if not pdf_dump.is_reference_text(reference, page.get("flavor")):
+        return None
+    bbox = _text_bbox(reference)
+    if not any(
+        line.get("color") == PIN_COLOR
+        and _bbox_distance(_bbox_for_lines([line]), bbox) <= 6.0
+        for line in page.get("lines", [])
+    ):
+        return None
+    return parts
+
+
 def _split_merged_reference_values(page: dict) -> None:
     """Split Capture text spans such as ``R4110K/0603`` and ``TP6TP_PAD``.
 
@@ -516,10 +553,17 @@ def _split_merged_reference_values(page: dict) -> None:
                     parts = pair_match.groups()
                 else:
                     # A parameter printed above the designator fuses with
-                    # it ("1%R12", "10K1%R34"): the tail is the reference.
-                    parts = _split_parameter_reference(original)
+                    # it ("1%R12", "10K1%R34", "1% R12"): the tail is the
+                    # reference.
+                    parts = _split_parameter_reference(
+                        original
+                    ) or _split_spaced_parameter_reference(text, page)
             if parts:
-                pieces = _split_text_span(text, parts)
+                pieces = [
+                    piece
+                    for piece in _split_text_span(text, parts)
+                    if piece["text"].strip()
+                ]
                 texts[index] = pieces[0]
                 additions.extend(pieces[1:])
                 continue
