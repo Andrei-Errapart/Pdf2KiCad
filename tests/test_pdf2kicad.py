@@ -5535,6 +5535,470 @@ class PowerSymbolTests(unittest.TestCase):
             [],
         )
 
+    # The ways a triangle's apex points, and its angles in KiCad.
+    TRIANGLE_WAYS = {
+        "down": (0, 1, 0), "right": (1, 0, 90),
+        "up": (0, -1, 180), "left": (-1, 0, 270),
+    }
+
+    @classmethod
+    def triangle(cls, name, x, y, way="down", angle=0, gap=0.5, aside=0.0):
+        """A triangle on (x, y), and its name that far from its apex."""
+        dx, dy, _angle = cls.TRIANGLE_WAYS[way]
+        apex = (x + 1.27 * dx, y + 1.27 * dy)
+        base = [(x - 1.27 * dy, y - 1.27 * dx), (x + 1.27 * dy, y + 1.27 * dx)]
+        text = cls.printed(name, 0.0, 0.0, angle)
+        gap += text["x1"] if dx else text["y1"]
+        return [
+            line("#000000", *base[0], *base[1]),
+            line("#000000", *base[1], *apex),
+            line("#000000", *apex, *base[0]),
+        ], cls.printed(
+            name, apex[0] + gap * dx + aside * abs(dy),
+            apex[1] + gap * dy + aside * abs(dx), angle,
+        )
+
+    def test_triangle_is_named_by_the_text_below_it(self):
+        for name in (
+            "VEE", "-12V", "-VSS_A", "12V_RTN", "COM", "0V", "N12V", "P5V",
+            "-GND", "12V_GND", "V-", "GND_MOTOR_DRIVER",
+        ):
+            for way, (dx, dy, expected) in self.TRIANGLE_WAYS.items():
+                for angle in (0, 90):
+                    lines, text = self.triangle(name, 30.0, 20.0, way, angle)
+                    net = wire(
+                        30.0, 20.0, 30.0 - 4.0 * dx, 20.0 - 4.0 * dy
+                    )
+                    consumed_texts, consumed_lines = set(), set()
+                    with self.subTest(name=name, way=way, angle=angle):
+                        ports = pdf2kicad.decode_power_ports(
+                            {"lines": lines, "texts": [text]},
+                            [net],
+                            consumed_texts,
+                            consumed_lines,
+                        )
+                        self.assertEqual(
+                            [(port["name"], port["glyph"], port["angle"],
+                              port["point"], port.get("text"))
+                             for port in ports],
+                            [(name, "ground", expected, (30.0, 20.0), text)],
+                        )
+                        self.assertEqual(
+                            consumed_texts, {pdf2kicad._text_key(text)}
+                        )
+                        self.assertEqual(consumed_lines, {0, 1, 2})
+
+    def test_triangle_without_a_name_is_gnd(self):
+        for way in self.TRIANGLE_WAYS:
+            for texts in (
+                [], [self.printed("VEE", 36.0, 20.0)],
+                [self.printed("-12V", 30.0, 14.0)],
+            ):
+                with self.subTest(way=way, texts=texts):
+                    self.assertEqual(
+                        self.supply_ports(
+                            self.triangle(" ", 30.0, 20.0, way), texts=texts
+                        ),
+                        ({(30.0, 20.0): "GND"}, set()),
+                    )
+
+    def test_triangle_is_not_named_by_a_text_that_is_no_name(self):
+        # Designators, with and without a prefix that is read, values, part
+        # numbers, notes and marks.
+        for value in (
+            "R12", "C7", "U3A", "BT1", "RN4B", "QX358", "SYN54C", "X5R",
+            *self.DIGIT_TEXTS, "Note", "Vee", "VEE OUT", "+", "-",
+            "-5%",
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    self.supply_ports(self.triangle(value, 30.0, 20.0)),
+                    ({(30.0, 20.0): "GND"}, set()),
+                )
+
+    def test_triangle_is_not_named_by_a_text_that_is_taken_or_colored(self):
+        lines, text = self.triangle("VEE", 30.0, 20.0)
+        self.assertEqual(
+            self.supply_ports((lines, self.printed(" ", 0, 0)), taken=[text]),
+            ({(30.0, 20.0): "GND"}, set()),
+        )
+        for color in (pdf_dump.PIN_NAME_COLOR, "#ff0000", "#008000"):
+            with self.subTest(color=color):
+                self.assertEqual(
+                    self.supply_ports((lines, {**text, "color": color})),
+                    ({(30.0, 20.0): "GND"}, set()),
+                )
+
+    def test_triangle_is_not_named_by_a_text_that_is_not_below_it(self):
+        wide = "VEE_ANALOG_SUPPLY"
+        for way, (dx, dy, _angle) in self.TRIANGLE_WAYS.items():
+            for name, gap, aside in (
+                ("VEE", 2.7, 0.0), ("VEE", -0.8, 0.0), ("VEE", -4.0, 0.0),
+                ("VEE", 0.5, 1.5), ("VEE", 0.5, -1.5),
+                *(((wide, 0.5, 3.0), (wide, 0.5, -3.0)) if dy else ()),
+            ):
+                with self.subTest(way=way, name=name, gap=gap, aside=aside):
+                    self.assertEqual(
+                        self.supply_ports(self.triangle(
+                            name, 30.0, 20.0, way, gap=gap, aside=aside
+                        )),
+                        ({(30.0, 20.0): "GND"}, set()),
+                    )
+            for name, gap, aside in (
+                ("VEE", 2.4, 0.0), ("VEE", 0.1, 0.0), ("VEE", 0.5, 0.4),
+                (wide, 0.5, 0.0), *(((wide, 0.5, 2.0),) if dy else ()),
+            ):
+                with self.subTest(way=way, name=name, gap=gap, aside=aside):
+                    self.assertEqual(
+                        self.supply_ports(self.triangle(
+                            name, 30.0, 20.0, way, gap=gap, aside=aside
+                        )),
+                        ({(30.0, 20.0): name}, {name}),
+                    )
+
+    def test_triangle_is_not_named_by_one_of_several_texts(self):
+        # The name is 0.5 below the apex, and the other text below the name
+        # or beside it.
+        printed = self.printed
+        triangle = self.triangle("VEE", 30.0, 20.0)
+        for other in (
+            printed("VNEG", 30.0, 23.6), printed("R12", 30.0, 23.6),
+            printed("10K", 30.0, 23.6), printed("A note.", 30.0, 23.6),
+            printed("OUT", 32.0, 22.4),
+            {**printed("QA", 30.0, 23.6), "color": pdf_dump.PIN_NAME_COLOR},
+        ):
+            with self.subTest(other=other["text"]):
+                self.assertEqual(
+                    self.supply_ports(triangle, texts=[other]),
+                    ({(30.0, 20.0): "GND"}, set()),
+                )
+            with self.subTest(taken=other["text"]):
+                self.assertEqual(
+                    self.supply_ports(triangle, taken=[other]),
+                    ({(30.0, 20.0): "GND"}, set()),
+                )
+        # A text that is printed twice is one.
+        self.assertEqual(
+            self.supply_ports(triangle, texts=[triangle[1]]),
+            ({(30.0, 20.0): "VEE"}, {"VEE"}),
+        )
+
+    def test_triangle_over_a_supply_leaves_it_its_name(self):
+        for name in ("+5V", "-5V", "5V", "12V_RTN", "VRAIL_A"):
+            for step in (1, -1):
+                with self.subTest(name=name, step=step):
+                    self.assertEqual(
+                        self.supply_ports(*[
+                            self.triangle(" ", 30.0, 10.0),
+                            self.supply(name, 30.0, 16.0),
+                        ][::step]),
+                        ({(30.0, 10.0): "GND", (30.0, 16.0): name}, {name}),
+                    )
+
+    def test_triangle_over_another_glyph_leaves_it_its_name(self):
+        # A supply drawn with an arrow or a circle, or a box around a name.
+        lines, text = self.triangle("VRAIL_A", 30.0, 10.0)
+        lower = text["y1"] + 0.6
+        stem = line("#000000", 30.0, lower + 1.27, 30.0, lower)
+        arrow = [
+            stem,
+            line("#000000", 29.6, lower + 0.5, 30.0, lower),
+            line("#000000", 30.4, lower + 0.5, 30.0, lower),
+        ]
+        ring = {
+            "points": [[30.0, lower], [30.3, lower + 0.3],
+                       [30.0, lower + 0.6], [29.7, lower + 0.3]],
+            "color": "#000000",
+        }
+        box = {
+            "x0": text["x"] - 0.5, "y0": text["y"] - 0.2,
+            "x1": text["x1"] + 0.5, "y1": text["y1"] + 0.5,
+            "color": "#000000",
+        }
+        for glyph, shapes in (
+            (arrow, {}), ([], {"curves": [ring]}), ([], {"rectangles": [box]}),
+        ):
+            with self.subTest(glyph=glyph, shapes=shapes):
+                self.assertEqual(
+                    self.supply_ports(([*lines, *glyph], text), **shapes),
+                    ({(30.0, 10.0): "GND"}, set()),
+                )
+
+    def test_triangle_over_a_net_label_leaves_it(self):
+        lines, text = self.triangle("VRAIL_A", 30.0, 10.0)
+        for way, net in (
+            ("below", wire(20.0, text["y1"] + 0.16, 40.0, text["y1"] + 0.16)),
+            ("beside", wire(text["x1"] + 0.3, 5.0, text["x1"] + 0.3, 25.0)),
+        ):
+            for value in ("VRAIL_A", "-12V_A"):
+                page = {"lines": lines, "texts": [{**text, "text": value}]}
+                consumed_texts = set()
+                with self.subTest(way=way, value=value):
+                    ports = pdf2kicad.decode_power_ports(
+                        page, [net], consumed_texts, set()
+                    )
+                    self.assertEqual(
+                        [port["name"] for port in ports], ["GND"]
+                    )
+                    self.assertEqual(consumed_texts, set())
+
+    def test_triangle_over_the_text_of_a_part_leaves_it(self):
+        # The text is 0.5 below the triangle, and near a part as well.
+        printed = self.printed
+        body, pin = pdf_dump.BODY_COLOR, pdf_dump.PIN_COLOR
+        for value in ("SYN_NF", "DNP", "12V", "-12V_REG"):
+            lines, text = self.triangle(value, 30.0, 10.0)
+            lower, left = text["y1"], text["x"]
+            beside = {
+                "body": {"strokes": [
+                    line(body, 25.0, lower + 1.4, 35.0, lower + 1.4)]},
+                "pin": {"strokes": [
+                    line(pin, left - 1.4, 5.0, left - 1.4, 20.0)]},
+                "box": {"rectangles": [{
+                    "x0": 25.0, "y0": lower + 1.4, "x1": 35.0, "y1": 30.0,
+                    "color": body,
+                }]},
+                "designator": {
+                    "taken": [printed("D3", left - 1.8, 12.4)]},
+                "loose designator": {
+                    "texts": [printed("D3", left - 1.8, 12.4)]},
+                "value": {"texts": [printed("10K", left - 2.2, 12.4)]},
+                "value on the triangle's side": {
+                    "texts": [printed("100n", left - 1.5, 10.9)]},
+            }
+            for part, given in beside.items():
+                given = {"strokes": [], **given}
+                strokes = given.pop("strokes")
+                with self.subTest(value=value, part=part):
+                    self.assertEqual(
+                        self.supply_ports(([*lines, *strokes], text), **given),
+                        ({(30.0, 10.0): "GND"}, set()),
+                    )
+
+    def test_triangle_of_a_part_is_named_beside_it(self):
+        # On a pin of a part, and as near to others as a name can be.
+        lines, text = self.triangle("VEE", 30.0, 10.0)
+        body, pin = pdf_dump.BODY_COLOR, pdf_dump.PIN_COLOR
+        for strokes, shapes in (
+            ([line(pin, 30.0, 7.5, 30.0, 10.0),
+              line(body, 25.0, 7.5, 35.0, 7.5),
+              line(pin, 32.54, 7.5, 32.54, 10.0)], {}),
+            ([line(body, 25.0, 14.9, 35.0, 14.9)], {}),
+            ([line("#808080", 25.0, 13.2, 35.0, 13.2)], {}),
+            ([line(pdf_dump.WIRE_COLOR, 25.0, 13.8, 35.0, 13.8)], {}),
+            ([], {"curves": [{
+                "points": [[29.7, 10.0], [30.0, 10.3], [30.3, 10.0]],
+                "color": "#ff0000",
+            }]}),
+            ([], {"taken": [self.printed("1", 29.4, 9.0)]}),
+        ):
+            with self.subTest(strokes=strokes, shapes=shapes):
+                self.assertEqual(
+                    self.supply_ports(([*lines, *strokes], text), **shapes),
+                    ({(30.0, 10.0): "VEE"}, {"VEE"}),
+                )
+
+    def test_triangles_on_both_sides_of_a_text_are_gnd(self):
+        for way, (dx, dy, _angle) in self.TRIANGLE_WAYS.items():
+            lines, text = self.triangle("VEE", 30.0, 20.0, way)
+            width = text["x1"] - text["x"] if dx else text["y1"] - text["y"]
+            far = 2 * 1.27 + 2 * 0.5 + width
+            point = (round(30.0 + far * dx, 2), round(20.0 + far * dy, 2))
+            facing, _text = self.triangle(
+                " ", *point,
+                {"down": "up", "up": "down",
+                 "left": "right", "right": "left"}[way],
+            )
+            with self.subTest(way=way):
+                self.assertEqual(
+                    self.supply_ports(([*lines, *facing], text)),
+                    ({(30.0, 20.0): "GND", point: "GND"}, set()),
+                )
+        # A part is nearer to the text than one of the triangles only.
+        lines, text = self.triangle("VEE", 30.0, 20.0)
+        facing, _text = self.triangle(" ", 30.0, 25.87, "up")
+        near = text["x"] - 2.0
+        part = line(pdf_dump.PIN_COLOR, near, 15.0, near, 30.0)
+        self.assertEqual(
+            self.supply_ports(([*lines, *facing, part], text)),
+            ({(30.0, 20.0): "GND", (30.0, 25.87): "GND"}, set()),
+        )
+        self.assertEqual(
+            self.supply_ports(([*lines, part], text)),
+            ({(30.0, 20.0): "VEE"}, {"VEE"}),
+        )
+
+    def test_ports_on_adjacent_pins_keep_their_names(self):
+        ports = (
+            ("triangle", "VEE"), ("triangle", " "), ("triangle", "-12V"),
+            ("supply", "+5V"), ("triangle", "-VSS_A"), ("supply", "12V"),
+            ("triangle", "GND"), ("triangle", "12V_RTN"), ("supply", "-5V"),
+            ("triangle", "VSS_A"),
+        )
+        for way in self.TRIANGLE_WAYS:
+            dx, dy = (0.0, 2.54) if way in ("left", "right") else (5.08, 0.0)
+            points = [
+                (round(30.0 + dx * number, 2), round(20.0 + dy * number, 2))
+                for number in range(len(ports))
+            ]
+            drawn = [
+                getattr(self, kind)(name, *point, way)
+                for (kind, name), point in zip(ports, points)
+            ]
+            names = [name if name != " " else "GND" for _kind, name in ports]
+            for step in (1, -1):
+                with self.subTest(way=way, step=step):
+                    self.assertEqual(
+                        self.supply_ports(*drawn[::step]),
+                        (dict(zip(points, names)),
+                         {name for _kind, name in ports} - {" "}),
+                    )
+
+    def test_triangle_is_named_beside_an_off_page_connector(self):
+        # It and the signal of the next pin leave the part side by side.
+        lines, text = self.triangle("VEE", 30.0, 20.0, "right")
+        strokes = [
+            line("#000000", 31.0 + offset, 22.54 + side, 31.6 + offset, 22.54)
+            for offset in (0.0, 0.4) for side in (-0.6, 0.6)
+        ]
+        page = {
+            "lines": [*lines, *strokes],
+            "texts": [
+                text,
+                {**self.printed("SYN_SIGNAL", 36.0, 22.54),
+                 "color": pdf_dump.GLOBAL_LABEL_TEXT_COLOR},
+            ],
+            "decoded": {"components": [{}], "worksheet": None},
+        }
+        self.assertEqual(
+            [label["name"] for label in pdf_dump.decode_global_labels(page)],
+            ["SYN_SIGNAL"],
+        )
+        ports = pdf2kicad.decode_power_ports(page, [], set(), set())
+        self.assertEqual([port["name"] for port in ports], ["VEE"])
+
+    def test_triangle_drawn_twice_has_one_name(self):
+        lines, text = self.triangle("VEE", 30.0, 20.0)
+        self.assertEqual(
+            self.supply_ports((lines, text), (lines, self.printed(" ", 0, 0))),
+            ({(30.0, 20.0): "VEE"}, {"VEE"}),
+        )
+
+    def test_ground_names_are_read_as_before(self):
+        # Also with another text there, beside a part, and off the middle.
+        printed = self.printed
+        for name in ("GND", "VSS", "AGND_B", "VSS_SNS", "GND/PE"):
+            lines, text = self.triangle(name, 30.0, 20.0, aside=1.4)
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.supply_ports(
+                        ([*lines, line(pdf_dump.BODY_COLOR, 25.0, 23.2,
+                                       35.0, 23.2)], text),
+                        texts=[printed("VEE", 30.0, 24.2)],
+                    ),
+                    ({(30.0, 20.0): name}, {name}),
+                )
+    def test_drawn_sheet_is_connected_by_its_triangles(self):
+        # As for the supplies.  U3 has triangles without a name on its pins,
+        # one over a supply's name, one over a value and one over a
+        # designator.
+        grid = synthetic.G
+        document = fitz.open()
+        document.set_metadata({"creator": "OrCAD Capture style"})
+        sheet = synthetic._Sheet(document)
+
+        def triangle(name, x, y, dx, dy):
+            half = grid / 2
+            base = (x - half * dy, y - half * dx)
+            sheet.lines(synthetic.BLACK, [
+                base, (x + half * dy, y + half * dx),
+                (x + half * dx, y + half * dy), base,
+            ])
+            if name:
+                sheet.text_at(
+                    name, x + (half + 0.5) * dx, y + (half + 0.5) * dy, 1.5,
+                    align={-1: "right", 0: "center", 1: "left"}[dx],
+                    valign={-1: "bottom", 0: "middle", 1: "top"}[dy],
+                )
+
+        names = ("VEE", "", "-12V", "GND", "-VSS_A", "12V_RTN", "VSS_A")
+        count = len(names)
+        synthetic._orcad_box(
+            sheet, "U1", "SYN-SIDES",
+            (20 * grid, 18 * grid, 26 * grid, 28 * grid),
+            [(str(pin), f"L{pin}", (18 * grid, (19 + pin) * grid))
+             for pin in range(1, count + 1)]
+            + [(str(pin + count), f"R{pin}", (28 * grid, (19 + pin) * grid))
+               for pin in range(1, count + 1)],
+        )
+        synthetic._orcad_box(
+            sheet, "U2", "SYN-ENDS",
+            (40 * grid, 18 * grid, 79 * grid, 25 * grid),
+            [(str(pin), f"T{pin}", ((37 + 5 * pin) * grid, 16 * grid))
+             for pin in range(1, count + 1)]
+            + [(str(pin + count), f"B{pin}",
+                ((37 + 5 * pin) * grid, 27 * grid))
+               for pin in range(1, count + 1)],
+        )
+        for pin, name in enumerate(names, 1):
+            y = (19 + pin) * grid
+            triangle(name, 18 * grid, y, -1, 0)
+            synthetic._wire(
+                sheet, synthetic.ORCAD_WIRE, [(28 * grid, y), (30 * grid, y)]
+            )
+            triangle(name, 30 * grid, y, 1, 0)
+            triangle(name, (37 + 5 * pin) * grid, 16 * grid, 0, -1)
+            triangle(name, (37 + 5 * pin) * grid, 27 * grid, 0, 1)
+
+        low = 46 * grid
+        synthetic._orcad_box(
+            sheet, "U3", "SYN-OVER",
+            (40 * grid, 40 * grid, 66 * grid, 44 * grid),
+            [(str(pin), f"B{pin}", ((35 + 8 * pin) * grid, low))
+             for pin in range(1, 4)],
+        )
+        for pin in range(1, 4):
+            triangle("", (35 + 8 * pin) * grid, low, 0, 1)
+        synthetic._orcad_supply(sheet, "+5V", 43 * grid, low + 3 * grid)
+        synthetic._orcad_vertical_resistor(
+            sheet, "R1", "4K7", 43 * grid, low + 3 * grid
+        )
+        synthetic._orcad_vertical_resistor(
+            sheet, "R2", "SYN_NF", 51 * grid - 5.6, low + 3.2 - 2.6 * grid
+        )
+        synthetic._orcad_vertical_resistor(
+            sheet, "R3", "4K7", 59 * grid - 3.5, low + 3.2 - 1.6 * grid
+        )
+
+        files, summary = pdf2kicad.convert_pdf_bytes(
+            document.tobytes(no_new_id=True), "triangles.pdf"
+        )
+        (page,) = summary["pages"]
+        recovered = synthetic_checks.read_sheet(
+            page["sheet_file"], files[page["sheet_file"]]
+        )
+        values = {
+            symbol["reference"]: symbol["value"]
+            for symbol in recovered.symbols
+        }
+        self.assertEqual(
+            [values[reference] for reference in ("R1", "R2", "R3")],
+            ["4K7", "SYN_NF", "4K7"],
+        )
+        nets = synthetic_checks.netlist([recovered])
+        expected = {}
+        for pin, name in enumerate(names, 1):
+            expected.setdefault(name or "GND", set()).update(
+                (reference, str(number))
+                for reference in ("U1", "U2")
+                for number in (pin, pin + count)
+            )
+        expected["GND"].update(("U3", str(pin)) for pin in range(1, 4))
+        expected["+5V"] = {("R1", "1")}
+        for name, pins in expected.items():
+            with self.subTest(name=name):
+                self.assertEqual(nets.get(frozenset(pins)), {name})
+
 
 class GlobalLabelTests(unittest.TestCase):
     def test_all_orcad_page_references_are_consumed(self):

@@ -176,6 +176,8 @@ STANDARD_POWER_NAME_MAP = {
     name.upper(): name for name in STANDARD_POWER_NAMES
 }
 STANDARD_PASSIVE_PIN_OFFSET = 3.81
+# A Capture triangle's name begins at most one grid step from its apex.
+TRIANGLE_NAME_REACH = 2.54
 # A capacitor's plus sign is at most this far from one of its strokes, 60 mil
 # and some rounding.
 POLARITY_MARK_REACH = 1.6
@@ -3493,13 +3495,18 @@ def _is_part_text(text: dict, part_texts: set[tuple]) -> bool:
     )
 
 
-def _part_distance(page: dict, text: dict, part_texts: set[tuple]) -> float:
+def _part_distance(
+    page: dict,
+    text: dict,
+    part_texts: set[tuple],
+    colors=(BODY_COLOR, PIN_COLOR),
+    ignored_lines: set[int] | tuple = (),
+) -> float:
     """How far a text is from the strokes and the other texts of parts."""
-    colors = (BODY_COLOR, PIN_COLOR)
     boxes = [
         _bbox_for_lines([line])
-        for line in page["lines"]
-        if line.get("color") in colors
+        for index, line in enumerate(page["lines"])
+        if line.get("color") in colors and index not in ignored_lines
     ]
     boxes += [
         _curve_bbox(curve)
@@ -3525,6 +3532,96 @@ def _part_distance(page: dict, text: dict, part_texts: set[tuple]) -> float:
     )
 
 
+def _ends_from_apex(text: dict, triangle: tuple) -> tuple[list, list]:
+    """The ends of a text along a triangle's axis and along its base.
+
+    ``triangle`` is the two ends of the base, and the apex, from which the
+    ends are measured.
+    """
+    start, end, apex = triangle
+    middle = ((start[0] + end[0]) / 2, (start[1] + end[1]) / 2)
+    box = _text_bbox(text)
+    ends = []
+    for to in (apex, end):
+        length = _distance(middle, to)
+        ends.append(sorted(
+            (
+                (x - apex[0]) * (to[0] - middle[0])
+                + (y - apex[1]) * (to[1] - middle[1])
+            ) / length
+            for x in (box["x0"], box["x1"])
+            for y in (box["y0"], box["y1"])
+        )[::3])
+    return ends[0], ends[1]
+
+
+def _texts_below(page: dict, triangle: tuple) -> dict[tuple, dict]:
+    """The texts below a triangle that begin within a name's reach."""
+    half = _distance(*triangle[:2]) / 2
+    below = {}
+    for text in page["texts"]:
+        along, across = _ends_from_apex(text, triangle)
+        if (
+            text.get("text", "").strip()
+            and along[0] <= TRIANGLE_NAME_REACH
+            and along[1] >= 0
+            and across[0] <= half
+            and across[1] >= -half
+        ):
+            below[_text_key(text)] = text
+    return below
+
+
+def _is_triangle_name(
+    page: dict,
+    wires: list[dict],
+    text: dict,
+    triangle: tuple,
+    part_texts: set[tuple],
+    glyph_lines: set[int],
+) -> bool:
+    """Whether a text below a triangle can be its name, and nothing else.
+
+    ``glyph_lines`` are the strokes of ports, which have their own names.
+    """
+    value = text["text"].strip()
+    along, across = _ends_from_apex(text, triangle)
+    if (
+        text.get("color") != "#000000"
+        or not any(
+            pattern.match(value)
+            for pattern in (LABEL_RE, NEGATIVE_SUPPLY_RE, VOLTAGE_SUPPLY_RE)
+        )
+        or any(character.islower() for character in value)
+        or _is_part_text(text, part_texts)
+        # A designator or a part number, but not "N12V".
+        or re.fullmatch(r"[A-Z]+\d+[A-UW-Z]?", value)
+        or along[0] < -GEOM_TOL
+        or not across[0] <= 0 <= across[1]
+        or abs(across[0] + across[1]) / 2 > 2.5
+    ):
+        return False
+    # It may be the label of a wire that touches it.
+    box = _text_bbox(text)
+    reach = max(0.42, float(text.get("size") or 0) * 0.30)
+    if any(
+        _bbox_distance(box, _curve_bbox({"points": [
+            (point["x"], point["y"]) for point in (wire["start"], wire["end"])
+        ]})) <= reach
+        for wire in wires
+    ):
+        return False
+    # A part that the triangle stands on is as far as its base.  A nearer one
+    # may be the text's, and so may black strokes.
+    start, end, _apex = triangle
+    middle = ((start[0] + end[0]) / 2, (start[1] + end[1]) / 2)
+    reach = _bbox_distance(box, _curve_bbox({"points": [middle]})) - GEOM_TOL
+    colors = (BODY_COLOR, PIN_COLOR, "#000000")
+    return (
+        _part_distance(page, text, part_texts, colors, glyph_lines) >= reach
+    )
+
+
 def decode_power_ports(
     page: dict,
     wires: list[dict],
@@ -3536,6 +3633,7 @@ def decode_power_ports(
         return []
 
     ports = []
+    unnamed = []
     seen = set()
     part_texts = set(consumed_texts)
     worksheet_line_indexes = set(
@@ -3636,6 +3734,8 @@ def decode_power_ports(
             })
             if text:
                 consumed_texts.add(_text_key(text))
+            else:
+                unnamed.append((ports[-1], (q, r, apex)))
             consumed_lines.update(line_indexes)
             seen.add(key)
 
@@ -3783,6 +3883,35 @@ def decode_power_ports(
             consumed_texts.add(_text_key(text))
             consumed_lines.update(line_indexes)
             seen.add(key)
+
+    # A triangle without a ground's name may have another one: the only text
+    # below it, if that is not below another such triangle as well.
+    if not unnamed:
+        return ports
+    glyphs = {
+        tuple(sorted(pdf_dump._line_points(page["lines"][index])))
+        for glyph in [*ports, *pdf_dump.decode_global_labels(page)]
+        for index in glyph["line_indexes"]
+    }
+    glyph_lines = {
+        index
+        for index, line in enumerate(page["lines"])
+        if tuple(sorted(pdf_dump._line_points(line))) in glyphs
+    }
+    below = [_texts_below(page, triangle) for _port, triangle in unnamed]
+    for (port, triangle), texts in zip(unnamed, below):
+        for key, text in texts.items():
+            if (
+                len(texts) == 1
+                and sum(key in others for others in below) == 1
+                and key not in consumed_texts
+                and _is_triangle_name(
+                    page, wires, text, triangle, part_texts, glyph_lines
+                )
+            ):
+                port["name"] = text["text"].upper()
+                port["text"] = text
+                consumed_texts.add(key)
     return ports
 
 
