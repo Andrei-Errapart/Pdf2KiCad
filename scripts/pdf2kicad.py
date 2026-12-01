@@ -4563,12 +4563,14 @@ def decode_power_ports_altium(
             for direction, end in ends:
                 miss = _port_name_miss(text, direction, end)
                 if miss is not None:
-                    pairs.append((miss, glyph_index, text_index))
+                    pairs.append((miss, glyph_index, text_index, direction))
     named = {}
     taken = set()
-    for _miss, glyph_index, text_index in sorted(pairs):
+    for _miss, glyph_index, text_index, direction in sorted(pairs):
         if glyph_index not in named and text_index not in taken:
-            named[glyph_index] = page["texts"][text_index]
+            # A bar of a neighbouring port can be among the glyph's strokes,
+            # so it points where its name is, not where most of them are.
+            named[glyph_index] = (page["texts"][text_index], direction)
             taken.add(text_index)
 
     ports = []
@@ -4576,8 +4578,7 @@ def decode_power_ports_altium(
     for glyph_index, (hot, items) in enumerate(glyphs):
         if glyph_index not in named:
             continue
-        bbox = _bbox_union(*(records[item][3] for item in items))
-        text = named[glyph_index]
+        text, direction = named[glyph_index]
         name = text["text"].strip()
         key = (name, round(hot[0], 2), round(hot[1], 2))
         if key in seen:
@@ -4588,15 +4589,6 @@ def decode_power_ports_altium(
             if any(records[item][0] == "curve" for item in items)
             else "ground"
         )
-        center = (
-            (bbox["x0"] + bbox["x1"]) / 2,
-            (bbox["y0"] + bbox["y1"]) / 2,
-        )
-        away = (center[0] - hot[0], center[1] - hot[1])
-        if abs(away[0]) >= abs(away[1]):
-            direction = "right" if away[0] > 0 else "left"
-        else:
-            direction = "down" if away[1] > 0 else "up"
         angle_map = (
             {"down": 0, "right": 90, "up": 180, "left": 270}
             if glyph == "ground"
@@ -5664,12 +5656,28 @@ def _power_lib_name(power: dict) -> str:
     return STANDARD_POWER_NAME_MAP.get(name, fallback)
 
 
+def _power_symbol_points_down(power: dict) -> bool:
+    """Whether the symbol of a port points down at angle 0, as KiCad's does.
+
+    Only those of grounds do, not those of negative supplies.
+    """
+    return _power_lib_name(power).upper().startswith(("GND", "EARTH"))
+
+
+def _power_symbol_angle(power: dict) -> int:
+    """The angle that has the symbol of a port point as its glyph does.
+
+    The port's own angle is the glyph's: a ground points down at 0, a supply
+    up, whatever its name, and the name decides on the symbol.
+    """
+    glyph_points_down = power.get("glyph") == "ground"
+    turn = 0 if _power_symbol_points_down(power) == glyph_points_down else 180
+    return (int(power.get("angle", 0)) + turn) % 360
+
+
 def _power_symbol_definition(power: dict) -> str:
     name = _esc(_power_lib_name(power))
-    upper_name = name.upper()
-    ground = upper_name.startswith(("GND", "EARTH"))
-    negative = name.startswith("-") or upper_name in ("VEE", "VSS", "VSSA")
-    if ground:
+    if _power_symbol_points_down(power):
         reference_y = -6.35
         value_y = -3.81
         pin_angle = 270
@@ -5679,29 +5687,6 @@ def _power_symbol_definition(power: dict) -> str:
             "\t\t\t\t\t(pts (xy 0 0) (xy 0 -1.27) "
             "(xy 1.27 -1.27) (xy 0 -2.54) "
             "(xy -1.27 -1.27) (xy 0 -1.27))\n"
-            "\t\t\t\t\t(stroke (width 0) (type default))\n"
-            "\t\t\t\t\t(fill (type none))\n"
-            "\t\t\t\t)\n"
-            "\t\t\t)\n"
-        )
-    elif negative:
-        reference_y = 3.81
-        value_y = -3.556
-        pin_angle = 270
-        body = (
-            f'\t\t\t(symbol "{name}_0_1"\n'
-            "\t\t\t\t(polyline\n"
-            "\t\t\t\t\t(pts (xy -0.762 -1.27) (xy 0 -2.54))\n"
-            "\t\t\t\t\t(stroke (width 0) (type default))\n"
-            "\t\t\t\t\t(fill (type none))\n"
-            "\t\t\t\t)\n"
-            "\t\t\t\t(polyline\n"
-            "\t\t\t\t\t(pts (xy 0 -2.54) (xy 0.762 -1.27))\n"
-            "\t\t\t\t\t(stroke (width 0) (type default))\n"
-            "\t\t\t\t\t(fill (type none))\n"
-            "\t\t\t\t)\n"
-            "\t\t\t\t(polyline\n"
-            "\t\t\t\t\t(pts (xy 0 0) (xy 0 -2.54))\n"
             "\t\t\t\t\t(stroke (width 0) (type default))\n"
             "\t\t\t\t\t(fill (type none))\n"
             "\t\t\t\t)\n"
@@ -5769,7 +5754,7 @@ def _power_symbol_instance(
     instance_path: str = "/",
 ) -> str:
     x, y = transform.xy(*power["point"])
-    angle = int(power.get("angle", 0)) % 360
+    angle = _power_symbol_angle(power)
     name = _esc(power["name"])
     lib_name = _esc(_power_lib_name(power))
     reference = _esc(power.get("reference", "#PWR0001"))

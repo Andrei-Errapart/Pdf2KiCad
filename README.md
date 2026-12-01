@@ -32,7 +32,8 @@ from residual graphics. Compact filled connection dots become native KiCad
 junctions. A supply bar takes the name printed beyond it, which may begin with
 a sign or a digit (`-12V`, `3V3`) if nothing else is nearer. A ground triangle
 takes the name below its apex, and is GND if there is none or it may be another
-object's text. Recovered PDF text uses its source bold/italic style and an
+object's text. A port of any name points as its glyph does.
+Recovered PDF text uses its source bold/italic style and an
 Arial-compatible outline font with KiCad's font-size compensation. Local net
 labels attach through their Capture text-baseline anchor, turned with the text,
 avoiding nearby bus-entry diagonals in dense breakouts. Reference/value fields

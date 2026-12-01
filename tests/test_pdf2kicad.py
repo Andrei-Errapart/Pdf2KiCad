@@ -4640,6 +4640,64 @@ class CustomSymbolNamingTests(unittest.TestCase):
         )
 
 
+def power_symbol_points(definition):
+    """The points of a power symbol's body, Y up."""
+    return [
+        (float(x), float(y))
+        for unit in synthetic_checks.children(definition, "symbol")
+        for body in synthetic_checks.children(unit, "polyline")
+        for _xy, x, y in synthetic_checks.children(
+            synthetic_checks.child(body, "pts"), "xy"
+        )
+    ]
+
+
+def drawn_power_ways(ports):
+    """The way that the symbol of each port points on a sheet of them.
+
+    It is that of the points of the symbol's body on the sheet, turned by the
+    symbol's angle there.
+    """
+    sheet = synthetic_checks.parse_sexpr(pdf2kicad.render_page(
+        pdf2kicad.UuidFactory(b"power-ways"),
+        {"lines": [], "rectangles": [], "curves": [], "texts": []},
+        {
+            "components": [],
+            "wires": [],
+            "power_ports": ports,
+            "global_labels": [],
+            "local_labels": [],
+            "consumed_texts": set(),
+            "semantic_lines": set(),
+            "semantic_rectangles": set(),
+            "semantic_curves": set(),
+            "worksheet": None,
+        },
+        pdf2kicad.coordinate_transform("A4"),
+        "Power ways",
+        False,
+    ))
+    definitions = {
+        definition[1]: definition
+        for definition in synthetic_checks.children(
+            synthetic_checks.child(sheet, "lib_symbols"), "symbol"
+        )
+    }
+    ways = []
+    for symbol in synthetic_checks.children(sheet, "symbol"):
+        _x, _y, angle = synthetic_checks._at(symbol)
+        lib_id = synthetic_checks.child(symbol, "lib_id")[1]
+        placed = [
+            synthetic_checks._place((0.0, 0.0, angle), point)
+            for point in power_symbol_points(definitions[lib_id])
+        ]
+        x, y = (sum(values) for values in zip(*placed))
+        ways.append({
+            (0, -1): "up", (0, 1): "down", (-1, 0): "left", (1, 0): "right",
+        }[(x > 0) - (x < 0), (y > 0) - (y < 0)])
+    return ways
+
+
 class PowerSymbolTests(unittest.TestCase):
     def test_supply_bar_is_consumed_and_becomes_native_power_symbol(self):
         power_text = {
@@ -5364,6 +5422,67 @@ class PowerSymbolTests(unittest.TestCase):
                 self.assertNotIn(f'(text "{name}"', recovered.text)
                 self.assertEqual(nets.get(frozenset(pins)), {name})
 
+    def test_symbol_points_as_that_of_its_name_in_kicad(self):
+        # In KiCad 10's power library.
+        down = {
+            "Earth", "Earth_Clean", "Earth_Protective", "GND", "GND1", "GND2",
+            "GND3", "GNDA", "GNDD", "GNDPWR", "GNDREF", "GNDS",
+        }
+        self.assertLess(down, set(pdf2kicad.STANDARD_POWER_NAMES))
+        for name in pdf2kicad.STANDARD_POWER_NAMES:
+            for glyph in ("supply", "ground"):
+                with self.subTest(name=name, glyph=glyph):
+                    definition = synthetic_checks.parse_sexpr(
+                        pdf2kicad._power_symbol_definition(
+                            {"name": name, "glyph": glyph}
+                        )
+                    )
+                    self.assertEqual(definition[1], f"power:{name}")
+                    heights = [y for _x, y in power_symbol_points(definition)]
+                    self.assertEqual(
+                        (min(heights), max(heights)),
+                        (-2.54, 0.0) if name in down else (0.0, 2.54),
+                    )
+
+    # Supplies, negative ones, grounds, and names that KiCad has no symbol of.
+    PORT_NAMES = (
+        "+5V", "VCC", "-12V", "VEE", "VSS", "VSSA", "GND", "GNDA", "EARTH",
+        "VRAIL_A", "VSS_SNS", "-5V_A", "12V_RTN",
+    )
+
+    def test_symbol_of_any_name_points_away_from_the_wire(self):
+        for glyph, draw in (
+            ("supply", self.supply), ("ground", self.triangle),
+        ):
+            for way, (dx, dy, _angle) in self.TRIANGLE_WAYS.items():
+                net = wire(30.0, 20.0, 30.0 - 4.0 * dx, 20.0 - 4.0 * dy)
+                for name in self.PORT_NAMES:
+                    lines, text = draw(name, 30.0, 20.0, way)
+                    with self.subTest(glyph=glyph, way=way, name=name):
+                        (port,) = pdf2kicad.decode_power_ports(
+                            {"lines": lines, "texts": [text]}, [net],
+                            set(), set(),
+                        )
+                        self.assertEqual(
+                            (port["name"], port["glyph"], port["point"]),
+                            (name, glyph, (30.0, 20.0)),
+                        )
+                        self.assertEqual(drawn_power_ways([port]), [way])
+
+    def test_ports_of_one_symbol_point_away_from_their_wires(self):
+        ports, ways = [], []
+        for way, (dx, dy, _angle) in self.TRIANGLE_WAYS.items():
+            for draw in (self.supply, self.triangle):
+                x = 30.0 + 20.0 * len(ports)
+                lines, text = draw("VEE", x, 20.0, way)
+                ports += pdf2kicad.decode_power_ports(
+                    {"lines": lines, "texts": [text]},
+                    [wire(x, 20.0, x - 4.0 * dx, 20.0 - 4.0 * dy)],
+                    set(), set(),
+                )
+                ways.append(way)
+        self.assertEqual(drawn_power_ways(ports), ways)
+
     def test_port_name_is_drawn_as_printed(self):
         # KiCad 10 turns the fields of a symbol at 90 or 270 degrees by 90
         # degrees, and draws a field at 180 degrees upside down otherwise.
@@ -5376,12 +5495,16 @@ class PowerSymbolTests(unittest.TestCase):
         transform = pdf2kicad.coordinate_transform("A4")
         x, y = transform.xy(30.0, 20.0)
         value_x, value_y = transform.xy(34.0, 26.0)
-        for name, glyph in (
-            ("+5V", "supply"),
-            ("QRAIL_6", "supply"),
-            ("VEE", "supply"),
-            ("GND", "ground"),
-            ("QGND_6", "ground"),
+        for name, glyph, turn in (
+            ("+5V", "supply", 0),
+            ("QRAIL_6", "supply", 0),
+            ("VEE", "supply", 0),
+            ("GND", "ground", 0),
+            ("QGND_6", "ground", 0),
+            # The symbol of the name points the other way than the glyph.
+            ("GND", "supply", 180),
+            ("+5V", "ground", 180),
+            ("VEE", "ground", 180),
         ):
             for angle, expected in value_angles.items():
                 for printed, value_angle in expected.items():
@@ -5403,7 +5526,7 @@ class PowerSymbolTests(unittest.TestCase):
                         },
                     }
                     with self.subTest(
-                        name=name, angle=angle, printed=printed
+                        name=name, glyph=glyph, angle=angle, printed=printed
                     ):
                         placement = pdf2kicad._power_symbol_instance(
                             pdf2kicad.UuidFactory(b"port-name"),
@@ -5411,7 +5534,8 @@ class PowerSymbolTests(unittest.TestCase):
                             power,
                         )
                         self.assertIn(
-                            f"\t\t(at {x:.2f} {y:.2f} {angle})\n"
+                            f"\t\t(at {x:.2f} {y:.2f} "
+                            f"{(angle + turn) % 360})\n"
                             "\t\t(unit 1)\n",
                             placement,
                         )
@@ -11079,6 +11203,58 @@ class AltiumPortOnUnrecoveredPinTests(unittest.TestCase):
                             set(range(8, 8 + len(curves))),
                         )
                         self.assertEqual(len(semantic["consumed_texts"]), 1)
+
+    def test_symbol_of_any_name_points_away_from_the_pin_or_wire(self):
+        for glyph, (kind, _angles) in self.GLYPHS.items():
+            for direction, (dx, dy) in self.AWAY.items():
+                pin, circles, hot = self.hole(direction)
+                net = altium_line("#000080", hot[0] - 10.0 * dx,
+                                  hot[1] - 10.0 * dy, *hot)
+                for (stroke, hole), name in itertools.product(
+                        ((pin, circles), (net, [])),
+                        PowerSymbolTests.PORT_NAMES):
+                    with self.subTest(glyph=glyph, direction=direction,
+                                      wired=not hole, name=name):
+                        strokes, curves, text = self.port(hot, direction,
+                                                          name, glyph)
+                        semantic = decode_altium_page(altium_page(
+                            lines=[stroke, *strokes], curves=hole + curves,
+                            texts=[text],
+                        ))
+                        (port,) = semantic["power_ports"]
+                        self.assertEqual(
+                            (port["name"], port["glyph"], port["point"]),
+                            (name, kind, hot),
+                        )
+                        self.assertEqual(drawn_power_ways([port]),
+                                         [direction])
+
+    def test_port_beside_a_power_ground_points_away_from_its_wire(self):
+        # The widest bar of the power ground reaches to the port's stem.
+        hot = (120.0, 90.0)
+        for direction, (dx, dy) in self.AWAY.items():
+            for glyph, side in itertools.product(self.GLYPHS, (2.5, -2.5)):
+                with self.subTest(direction=direction, glyph=glyph,
+                                  side=side):
+                    ground = (hot[0] + side * abs(dy), hot[1] + side * abs(dx))
+                    strokes, curves, text = self.port(hot, direction, "2V8",
+                                                      glyph)
+                    others, _curves, other_text = self.port(ground, direction,
+                                                            glyph="earth")
+                    semantic = decode_altium_page(altium_page(
+                        lines=strokes + others + [
+                            altium_line("#000080", x, y, x - 10.0 * dx,
+                                        y - 10.0 * dy)
+                            for x, y in (hot, ground)
+                        ],
+                        curves=curves, texts=[text, other_text],
+                    ))
+                    ports = semantic["power_ports"]
+                    self.assertEqual(
+                        {port["point"]: (port["name"], way)
+                         for port, way in zip(ports, drawn_power_ways(ports))},
+                        {hot: ("2V8", direction), ground: ("VSS", direction)},
+                    )
 
     def test_part_of_any_color_has_the_pin(self):
         for color in (self.ACCENT, "#0000ff", "#008000"):
