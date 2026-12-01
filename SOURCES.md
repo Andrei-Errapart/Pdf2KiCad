@@ -118,8 +118,9 @@ Everything not attributed below is invented:
   crystals drawn in separate pieces" (X1), "pdf2kicad: keep lengthened
   pins on their nets" (P1, P2 and J1), "pdf2kicad: draw power port
   names as they are printed", "pdf2kicad: place vertical residual
-  texts in their boxes" and "pdf2kicad: keep the pin numbers of upright
-  stock passives"; beads
+  texts in their boxes", "pdf2kicad: keep the pin numbers of upright
+  stock passives" and "pdf2kicad: pair like Altium bodies with the
+  designators at them" (SB1 to SB10); beads
   Pdf2KiCad-4ic (dual-row header numbering), -gvs, -sxq, -0yo, -xyc,
   -vqz, -506, -9dt, -om9, -9ji, -g8o, -a03 and -usj; the design document
   `doc/specs/2026-11-29-altium-print-scale-design.md`; the drawing counts

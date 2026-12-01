@@ -12975,6 +12975,429 @@ class NeighbourDesignatorTests(unittest.TestCase):
                 )
 
 
+class AltiumLikeBodyDesignatorTests(unittest.TestCase):
+    """Like parts in a column or row, each with its designator beside it.
+
+    Pdf2KiCad-usj: a body took the designator of the one next to it where
+    that was the nearer one, and the last designator was left over.
+    """
+
+    # Extent along the pins and across them.
+    LENGTH, DEPTH = 6.1, 2.4
+
+    def _part(self, reference, x, y, place="below", gap=1.3):
+        """A body with a pin at either end: lines, rectangles, texts."""
+        lying = place in ("below", "above")
+        width, height = (
+            (self.LENGTH, self.DEPTH) if lying else (self.DEPTH, self.LENGTH)
+        )
+        x1, y1 = x + width, y + height
+        if lying:
+            row = y + height / 2
+            pins = [altium_line("#000000", x, row, x - 5.1, row),
+                    altium_line("#000000", x1, row, x1 + 5.1, row)]
+        else:
+            column = x + width / 2
+            pins = [altium_line("#000000", column, y, column, y - 5.1),
+                    altium_line("#000000", column, y1, column, y1 + 5.1)]
+        size = 1.3 * len(reference or "")
+        left, top = {
+            "below": (x - 0.1, y1 + gap),
+            "above": (x - 0.1, y - gap - 2.3),
+            "right": (x1 + gap, y + 0.4),
+            "left": (x - gap - size, y + 0.4),
+        }[place]
+        return (
+            body_fill_lines(x, y, x1, y1) + pins,
+            [{"x0": x, "y0": y, "x1": x1, "y1": y1, "color": "#800000",
+              "fill": None, "width": 0.042}],
+            [altium_text(reference, left, top, left + size, top + 2.3,
+                         "#000080")] if reference else [],
+        )
+
+    def _parts(self, references, place="below", pitch=None, gap=1.3):
+        """Like parts one after the other; None is one without a name."""
+        lying = place in ("below", "above")
+        if pitch is None:
+            pitch = 6.6 if lying else 9.2
+        return [
+            self._part(reference, 60.0 + (0.0 if lying else pitch * index),
+                       40.0 + (pitch * index if lying else 0.0), place, gap)
+            for index, reference in enumerate(references)
+        ]
+
+    @staticmethod
+    def _page(parts, **extra):
+        return copy.deepcopy(altium_page(
+            lines=[line for part in parts for line in part[0]],
+            rectangles=[box for part in parts for box in part[1]],
+            texts=[text for part in parts for text in part[2]],
+            **extra,
+        ))
+
+    @staticmethod
+    def _names(semantic, parts):
+        """The designator of each part, by where its pins end."""
+        found = []
+        for part in parts:
+            ends = {(round(line["x2"], 2), round(line["y2"], 2))
+                    for line in part[0] if line["color"] == "#000000"}
+            found.append("+".join(sorted(
+                component["reference"]
+                for component in semantic["components"]
+                if ends & {(round(pin["hot"]["x"], 2),
+                            round(pin["hot"]["y"], 2))
+                           for pin in component["pins"]}
+            )) or None)
+        return found
+
+    def _decoded(self, parts, *others, **extra):
+        return self._names(
+            decode_altium_page(self._page([*parts, *others], **extra)), parts
+        )
+
+    @staticmethod
+    def _resistor(reference, x, y, text_x, text_y, standing=False):
+        """A resistor and its designator."""
+        strokes = [(0.0, 0.0, 7.0, 0.0), (7.0, 0.0, 7.0, 1.5),
+                   (7.0, 1.5, 0.0, 1.5), (0.0, 1.5, 0.0, 0.0),
+                   (0.0, 0.75, -5.1, 0.75), (7.0, 0.75, 12.1, 0.75)]
+        if standing:
+            strokes = [(y1, x1, y2, x2) for x1, y1, x2, y2 in strokes]
+        return [
+            altium_line("#0000ff" if index < 4 else "#000000",
+                        x + x1, y + y1, x + x2, y + y2)
+            for index, (x1, y1, x2, y2) in enumerate(strokes)
+        ], [], [altium_text(reference, text_x, text_y, text_x + 2.6,
+                            text_y + 2.3, "#000080")]
+
+    @staticmethod
+    def _block(reference, x, y, text_x=0.0, text_y=0.0):
+        """A body with four pins on its right."""
+        return body_fill_lines(x, y, x + 10.0, y + 12.5) + [
+            altium_line("#000000", x + 10.0, y + row, x + 15.1, y + row)
+            for row in (1.5, 4.0, 6.5, 9.0)
+        ], [{"x0": x, "y0": y, "x1": x + 10.0, "y1": y + 12.5,
+             "color": "#800000", "fill": None, "width": 0.042}], [
+            altium_text(reference, text_x, text_y, text_x + 5.2,
+                        text_y + 2.3, "#000080")
+        ] if reference else []
+
+    @staticmethod
+    def _diode(reference, x, y, text_x, text_y):
+        """A lying diode and its designator."""
+        return [
+            altium_line("#0000ff" if index < 4 else "#000000",
+                        x + x1, y + y1, x + x2, y + y2)
+            for index, (x1, y1, x2, y2) in enumerate((
+                (0.0, 0.0, 2.4, 1.2), (2.4, 1.2, 0.0, 2.4),
+                (0.0, 2.4, 0.0, 0.0), (2.4, 0.0, 2.4, 2.4),
+                (0.0, 1.2, -2.5, 1.2), (2.4, 1.2, 4.9, 1.2),
+            ))
+        ], [], [altium_text(reference, text_x, text_y, text_x + 2.6,
+                            text_y + 2.3, "#000080")]
+
+    def test_each_has_its_own_designator(self):
+        names = ["JP8", "JP9", "JP10", "JP11"]
+        for place, pitch, gap in (("below", 6.6, 0.5), ("below", 6.6, 1.3),
+                                  ("above", 10.2, 4.6),
+                                  ("right", 8.7, 1.5), ("left", 8.7, 1.5)):
+            for count in (2, 3, 4):
+                with self.subTest(place=place, gap=gap, count=count):
+                    parts = self._parts(names[:count], place, pitch, gap)
+                    self.assertEqual(self._decoded(parts), names[:count])
+
+    def test_designators_past_the_corner_of_their_bodies(self):
+        # Printed below the bodies of a row, further right than they reach.
+        parts = self._parts(["JP8", "JP9", "JP10"], "right", 8.7)
+        for _lines, _boxes, (text,) in parts:
+            text.update(x=text["x"] + 0.1, x1=text["x1"] + 0.1,
+                        y=text["y"] + 6.8, y1=text["y1"] + 6.8)
+        self.assertEqual(self._decoded(parts), ["JP8", "JP9", "JP10"])
+
+    def test_rotated_designators(self):
+        # Reading up, between the bodies of a row, nearer to the next one.
+        parts = self._parts(["JP8", "JP9", "JP10"], "right", 7.4)
+        for _lines, (box,), (text,) in parts:
+            size = text["x1"] - text["x"]
+            text.update(x=box["x1"] + 1.5, x1=box["x1"] + 3.8,
+                        y=box["y1"] - size, y1=box["y1"], angle=90.0)
+        self.assertEqual(self._decoded(parts), ["JP8", "JP9", "JP10"])
+
+    def test_centered_designators(self):
+        parts = self._parts(["JP8", "JP9", "JP10", "JP11"])
+        for _lines, (box,), (text,) in parts:
+            size = text["x1"] - text["x"]
+            text["x"] = (box["x0"] + box["x1"] - size) / 2
+            text["x1"] = text["x"] + size
+        self.assertEqual(self._decoded(parts),
+                         ["JP8", "JP9", "JP10", "JP11"])
+
+    def test_order_of_drawing_does_not_matter(self):
+        names = ["JP8", "JP9", "JP10"]
+        for place in ("below", "right"):
+            parts = self._parts(names, place, 8.7 if place == "right" else 6.6)
+            for order in itertools.permutations(range(3)):
+                for text_order in itertools.permutations(range(3)):
+                    with self.subTest(place=place, order=order,
+                                      texts=text_order):
+                        page = self._page([parts[index] for index in order])
+                        page["texts"] = [
+                            copy.deepcopy(parts[index][2][0])
+                            for index in text_order
+                        ]
+                        self.assertEqual(
+                            self._names(decode_altium_page(page), parts),
+                            names,
+                        )
+
+    def test_uneven_column(self):
+        names = ["JP8", "JP9", "JP10", "JP11"]
+        parts = [
+            self._part(name, 60.0, y, gap=0.5)
+            for name, y in zip(names, (40.0, 47.0, 52.4, 58.4))
+        ]
+        self.assertEqual(self._decoded(parts), names)
+
+    def test_texts_not_printed_quite_in_the_same_place(self):
+        names = ["JP8", "JP9", "JP10", "JP11"]
+        parts = self._parts(names)
+        for part, shift in zip(parts, (0.06, -0.05, 0.02, -0.06)):
+            for edge in ("x", "y", "x1", "y1"):
+                part[2][0][edge] += shift
+        self.assertEqual(self._decoded(parts), names)
+
+    def test_marked_designators_of_an_unknown_prefix(self):
+        names = ["LNK3", "LNK4", "LNK5"]
+        parts = self._parts(names)
+        markers = [
+            {"text": text["text"], "x": text["x"] - 0.1, "y": text["y"],
+             "x1": text["x1"], "y1": text["y1"]}
+            for part in parts for text in part[2]
+        ]
+        self.assertEqual(self._decoded(parts, component_markers=markers),
+                         names)
+
+    def test_two_kinds_of_part_drawn_alike(self):
+        names = ["JP8", "F1", "JP9", "F2"]
+        self.assertEqual(self._decoded(self._parts(names)), names)
+
+    def test_lettered_units_have_their_own_designators(self):
+        names = ["K4A", "K4B", "K4C"]
+        self.assertEqual(self._decoded(self._parts(names)), names)
+
+    def test_every_designator_is_consumed(self):
+        parts = self._parts(["JP8", "JP9", "JP10"])
+        semantic = decode_altium_page(self._page(parts))
+        self.assertEqual(
+            sorted((part["reference"], part["reference_text"]["text"],
+                    len(part["pins"])) for part in semantic["components"]),
+            [("JP10", "JP10", 2), ("JP8", "JP8", 2), ("JP9", "JP9", 2)],
+        )
+        self.assertLessEqual({"JP8", "JP9", "JP10"},
+                             {key[0] for key in semantic["consumed_texts"]})
+
+    def test_one_without_a_designator(self):
+        # Those beyond it have their own.  It keeps the one it took, and so
+        # do those on the other side of it, which may be of either part.
+        names = ["JP8", "JP9", "JP10", "JP11", "JP12"]
+        for place, pitch, gap in (("below", 6.6, 1.3), ("right", 8.7, 1.5),
+                                  ("above", 10.2, 4.6), ("left", 8.7, 1.5)):
+            first = place in ("below", "right")
+            for missing in range(5):
+                with self.subTest(place=place, missing=missing):
+                    kept = [None if index == missing else name
+                            for index, name in enumerate(names)]
+                    parts = self._parts(kept, place, pitch, gap)
+                    found = self._decoded(parts)
+                    with mock.patch.object(
+                        pdf2kicad, "_repair_neighbour_references"
+                    ):
+                        before = self._decoded(parts)
+                    beyond = (slice(missing + 1, None) if first
+                              else slice(missing))
+                    self.assertEqual(found[beyond], names[beyond])
+                    rest = (slice(missing + 1) if first
+                            else slice(missing, None))
+                    self.assertEqual(found[rest], before[rest])
+
+    def test_designators_between_parts_may_be_those_of_either(self):
+        # Four like parts and three designators between them: those below
+        # the parts, or above them.  They stay as they were.
+        self.assertEqual(
+            self._decoded(self._parts(["JP8", "JP9", "JP10", None])),
+            ["JP8", "JP8", "JP9", "JP10"],
+        )
+
+    def test_parts_between_two_designators_each(self):
+        # Those on their left, or those on their right.  A resistor's is
+        # nearer to the first one.
+        parts = self._parts(["JP8", "JP9"], "right", 8.7, 1.5)
+        parts.append(([], [], [altium_text("JP7", 55.2, 40.4, 59.1, 42.7,
+                                           "#000080")]))
+        parts.append(self._resistor("R5", 60.0, 22.0, 60.2, 37.2,
+                                    standing=True))
+        self.assertEqual(self._decoded(parts)[:2], ["R5", "JP8"])
+
+    def test_designator_of_other_letters_is_not_taken(self):
+        # The last designator is missing; a resistor's stands in its place.
+        parts = [*self._parts(["JP8", "JP9", "JP10", None]),
+                 self._resistor("R5", 59.0, 67.5, 59.9, 63.5)]
+        self.assertEqual(self._decoded(parts),
+                         ["JP8", "JP8", "JP9", "JP10", "R5"])
+
+    def test_row_beside_another_part(self):
+        # A resistor's designator is nearer to the first part of the row.
+        names = ["JP18", "JP19", "JP20"]
+        parts = self._parts(names, "right", 10.0, 1.5)
+        resistor = self._resistor("R5", 54.0, 40.0, 55.9, 40.4, standing=True)
+        self.assertEqual(self._decoded([*parts, resistor]), [*names, "R5"])
+
+    def test_part_with_a_moved_designator_keeps_it(self):
+        # The third one's is inside its body.
+        names = ["JP8", "JP9", "JP10", "JP11"]
+        parts = self._parts(names)
+        parts[2][2][0].update(x=60.5, x1=65.7, y=53.3, y1=55.6)
+        self.assertEqual(self._decoded(parts), names)
+
+    def test_no_designator_is_given_up_for_another(self):
+        # The third one's is inside its body, and that of something else is
+        # where it would be.
+        parts = self._parts(["JP8", "JP9", "JP30", "JP11"])
+        other = altium_text("JP10", 60.5, 53.3, 65.7, 55.6, "#000080")
+        self.assertEqual(self._decoded(parts, ([], [], [other])),
+                         ["JP8", "JP8", "JP10", "JP30"])
+
+    def test_column_below_a_part_with_a_moved_designator(self):
+        # All are right, although there is another one where that of the
+        # last part would be if designators were printed below the bodies.
+        names = ["JP8", "JP9", "JP10"]
+        parts = self._parts(names, "above", 6.6, 1.0)
+        parts[0][2][0].update(x=62.0, x1=65.9)
+        other = self._part("JP11", 60.0, 59.8, "above", 1.0)
+        self.assertEqual(self._decoded(parts, ([], [], other[2])), names)
+
+    def test_row_beside_a_part_with_a_moved_designator(self):
+        # The fourth one has none.  That of the third one is where it would
+        # be if the designators were printed left of the bodies.
+        parts = [
+            self._part(name, x, 40.0, "right", 1.0)
+            for name, x in (("JP18", 60.0), ("JP19", 74.0), ("JP20", 88.0),
+                            (None, 101.2))
+        ]
+        for edge, shift in (("x", -0.8), ("x1", -0.8), ("y", 0.2),
+                            ("y1", 0.2)):
+            parts[2][2][0][edge] += shift
+        self.assertEqual(self._decoded(parts),
+                         ["JP18", "JP19", "JP20", "JP20"])
+
+    def test_unlike_parts_keep_the_designators_they_have(self):
+        # A wider one, and one with four pins.
+        first = self._part("JP8", 60.0, 40.0)
+        other = self._part("JP9", 60.0, 46.6)
+        wide = (
+            body_fill_lines(60.0, 46.6, 68.1, 49.0)
+            + [altium_line("#000000", 60.0, 47.8, 54.9, 47.8),
+               altium_line("#000000", 68.1, 47.8, 73.2, 47.8)],
+            [{"x0": 60.0, "y0": 46.6, "x1": 68.1, "y1": 49.0,
+              "color": "#800000", "fill": None, "width": 0.042}],
+            other[2],
+        )
+        four = (other[0] + [altium_line("#000000", x, 46.6, x, 45.0)
+                            for x in (61.5, 64.5)], *other[1:])
+        for part in (wide, four):
+            self.assertEqual(self._decoded([first, part]), ["JP8", "JP8"])
+
+    def test_bodies_of_one_part_share_its_designator(self):
+        for place, at in (("below", (0.0, 6.6)), ("below", (18.0, 0.0)),
+                          ("above", (0.0, 6.6)), ("right", (8.2, 0.0))):
+            with self.subTest(place=place, at=at):
+                one = self._part("K4", 60.0, 40.0, place)
+                two = self._part(None, 60.0 + at[0], 40.0 + at[1], place)
+                self.assertEqual(self._decoded([one, two]), ["K4", "K4"])
+                # Beside like parts of one body and of two.
+                three = self._part("K5", 130.0, 40.0, place)
+                self.assertEqual(self._decoded([one, two, three]),
+                                 ["K4", "K4", "K5"])
+                four = self._part(None, 130.0 + at[0], 40.0 + at[1], place)
+                self.assertEqual(self._decoded([one, two, three, four]),
+                                 ["K4", "K4", "K5", "K5"])
+
+    def test_bodies_of_one_part_in_a_column_share_its_designator(self):
+        parts = [
+            self._part(name, 60.0, y, "above", 0.8)
+            for name, y in (("K3", 40.0), ("K4", 48.0), (None, 52.0),
+                            ("K5", 60.0), ("K6", 68.0))
+        ]
+        self.assertEqual(self._decoded(parts),
+                         ["K3", "K4", "K4", "K5", "K6"])
+
+    def test_bodies_spaced_as_the_parts_share_a_designator(self):
+        # The second body of K4 is where a part of its own would be.
+        parts = self._parts(["K4", None, "K5", "K6"], "right", 8.7, 1.5)
+        self.assertEqual(self._decoded(parts), ["K4", "K4", "K5", "K6"])
+
+    def test_body_below_a_row_shares_a_designator_of_the_row(self):
+        # The designators of the row are nearer to the next ones.
+        parts = self._parts(["K3", "K4", "K5", "K6"], "right", 8.7, 2.0)
+        parts.append(self._part(None, 70.0, 58.0, "right"))
+        self.assertEqual(self._decoded(parts),
+                         ["K3", "K4", "K5", "K6", "K4"])
+
+    def test_bodies_of_one_part_leave_a_diode_its_designator(self):
+        # D5 is printed above a diode below them.
+        one = self._part("D4", 60.0, 40.0)
+        two = self._part(None, 60.0, 46.6)
+        diode = self._diode("D5", 62.0, 56.0, 62.0, 53.4)
+        self.assertEqual(self._decoded([one, two, diode]),
+                         ["D4", "D4", "D5"])
+
+    def test_designator_of_another_kind_of_body_is_not_free(self):
+        # A four-pin body below the column has the last designator.
+        parts = [*self._parts(["JP8", "JP9", "JP10"]),
+                 self._block(None, 58.0, 59.5)]
+        self.assertEqual(self._decoded(parts),
+                         ["JP8", "JP8", "JP9", "JP10"])
+
+    def test_body_that_lacks_a_designator_leaves_the_column_its_last(self):
+        # The four-pin body below has that of a resistor, which cannot be
+        # its own; the last one of the column is the next one at hand.
+        names = ["JP8", "JP9", "JP10"]
+        block = self._block("R5", 58.0, 60.5, 60.0, 60.7)
+        block[2][0]["x1"] = 62.6
+        self.assertEqual(self._decoded([*self._parts(names), block])[:3],
+                         names)
+
+    def test_pinless_box_has_no_designator_of_the_column(self):
+        names = ["JP8", "JP9", "JP10"]
+        lines, rectangles, _texts = self._block(None, 58.0, 59.5)
+        lines = [line for line in lines if line["color"] != "#000000"]
+        self.assertEqual(
+            self._decoded(self._parts(names), (lines, rectangles, [])), names
+        )
+
+    def test_capture_columns_are_not_touched(self):
+        parts = []
+        for index, name in enumerate(("JSW8", "JSW9", "JSW10")):
+            y = 40.0 + 6.6 * index
+            parts.append((
+                [altium_line(pdf2kicad.PIN_COLOR, x, y + 1.2, x1, y + 1.2)
+                 for x, x1 in ((60.0, 54.9), (66.1, 71.2))],
+                [{"x0": 60.0, "y0": y, "x1": 66.1, "y1": y + 2.4,
+                  "color": pdf2kicad.BODY_COLOR, "fill": None,
+                  "width": 0.25}],
+                [altium_text(name, 59.9, y + 3.7, 65.1, y + 6.0, "#000000")],
+            ))
+        page = self._page(parts)
+        del page["flavor"]
+        page["decoded"] = pdf_dump.decode_page(page)
+        self.assertEqual(
+            sorted(part["reference"]
+                   for part in pdf2kicad.decode_page(page)["components"]),
+            ["JSW8", "JSW8", "JSW9"],
+        )
+
+
 class AltiumPinLabelTests(unittest.TestCase):
     NAMES = ("C3A", "C3B", "VIO", "D4", "D5", "NRST")
 

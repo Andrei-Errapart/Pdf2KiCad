@@ -30,7 +30,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 try:
     import fitz  # PyMuPDF
@@ -62,6 +62,10 @@ BODY_CURVE_JOIN_TOL = 0.06
 BODY_HALF_JOIN_TOL = 1.5
 TRANSISTOR_GATE_JOIN_TOL = 0.55
 REFERENCE_DIRECTION_TOL = 0.8
+# How far from a body its designator may be, and how exactly like parts have
+# theirs in the same place.
+DESIGNATOR_REACH = 8.0
+DESIGNATOR_PLACE_TOL = 0.3
 JUNCTION_COLOR = "#ff0000"
 NO_CONNECT_COLOR = "#803f00"
 # KiCad applies this scale internally when it renders an outline font.  OrCAD
@@ -1689,6 +1693,170 @@ def _completes_reference(reference: str, pin_count: int) -> bool:
     )
 
 
+def _repair_neighbour_references(page: dict, components: list[dict]) -> None:
+    """Give the bodies of like parts the designators printed at them.
+
+    Each body takes its nearest designator text on its own.  In a column or
+    row of parts that may be the one of the next part, and so on to the
+    last part, whose designator is left over.  Like parts have theirs in
+    the same place.  So the bodies of a column get those in the place where
+    most of them have one, unless as many have one in another place.  That
+    is done only if it takes designators that are left over, and leaves
+    none over instead.  A body without one there keeps the one it has.
+    """
+    if page.get("flavor") != "altium":
+        return
+    bodies = [
+        component
+        for component in components
+        if component.get("reference_text") and component.get("pins")
+    ]
+    texts = {
+        _text_key(text): text
+        for text in page["texts"]
+        if pdf_dump.is_reference_text(text, "altium", at_body=True)
+    }
+    for group in _like_bodies(bodies):
+        claimed = {_text_key(body["reference_text"]) for body in bodies}
+        _pair_like_bodies(group, texts, set(texts) - claimed)
+
+
+def _like_bodies(bodies: list[dict]) -> list[list[dict]]:
+    """Group the bodies of the same size and pin count."""
+    groups: list[list[dict]] = []
+    for body in bodies:
+        for group in groups:
+            if len(body["pins"]) == len(group[0]["pins"]) and _same_place(
+                _body_size(body), _body_size(group[0])
+            ):
+                group.append(body)
+                break
+        else:
+            groups.append([body])
+    return groups
+
+
+def _body_size(body: dict) -> tuple[float, float]:
+    bbox = body["bbox"]
+    return (bbox["x1"] - bbox["x0"], bbox["y1"] - bbox["y0"])
+
+
+def _same_place(first: tuple, second: tuple) -> bool:
+    return all(
+        abs(a - b) <= DESIGNATOR_PLACE_TOL for a, b in zip(first, second)
+    )
+
+
+def _pair_like_bodies(
+    group: list[dict], texts: dict[tuple, dict], left_over: set[tuple]
+) -> None:
+    """Pair the bodies of one kind; see ``_repair_neighbour_references``."""
+    claims = {
+        index: _text_key(body["reference_text"])
+        for index, body in enumerate(group)
+    }
+    # A designator of other letters may be that of another kind of symbol.
+    letters = {_designator_letters(key) for key in claims.values()}
+    places = {
+        (index, key): _designator_places(body, text)
+        for key, text in sorted(texts.items())
+        if _designator_letters(key) in letters
+        for index, body in enumerate(group)
+        if _point_in_bbox(
+            pdf_dump._text_center(text), body["bbox"], DESIGNATOR_REACH
+        )
+    }
+    for column in _designator_columns(places):
+        pairs = _pairs_in_common_place(column, places)
+        if _take_left_over(
+            pairs, {index: claims[index] for index, _key in column}, left_over
+        ):
+            for index, key in pairs.items():
+                group[index]["reference"] = key[0].strip()
+                group[index]["reference_text"] = texts[key]
+
+
+def _take_left_over(
+    pairs: dict[int, tuple], claims: dict[int, tuple], left_over: set[tuple]
+) -> bool:
+    """Whether the pairs take designators left over, and leave none instead.
+
+    A claim of other letters than those of the pairs does not count: that
+    designator is nearer to the column than to the symbol it belongs to.
+    """
+    letters = {_designator_letters(key) for key in pairs.values()}
+    before, after = (
+        {key for key in taken.values() if _designator_letters(key) in letters}
+        for taken in (claims, {**claims, **pairs})
+    )
+    return before < after and after - before <= left_over
+
+
+def _designator_letters(key: tuple) -> str:
+    return re.match(r"[A-Za-z]*", key[0].strip()).group(0).upper()
+
+
+def _designator_places(body: dict, text: dict) -> list[tuple[float, float]]:
+    """Where a designator stands to a body, by its start, middle and end.
+
+    Designators of any length that are justified alike share one of them.
+    """
+    box, bbox = body["bbox"], _text_bbox(text)
+    level = int(round(text.get("angle", 0))) % 180 == 0
+    return [
+        (
+            bbox["x0"] - box["x0"]
+            + (part if level else 0.5) * (bbox["x1"] - bbox["x0"]),
+            bbox["y0"] - box["y0"]
+            + (0.5 if level else part) * (bbox["y1"] - bbox["y0"]),
+        )
+        for part in (0.0, 0.5, 1.0)
+    ]
+
+
+def _designator_columns(
+    pairs: Iterable[tuple[int, tuple]],
+) -> list[list[tuple[int, tuple]]]:
+    """The columns and rows: pairs of a body and a designator in its reach,
+    joined where they share either."""
+    columns: list[list[tuple[int, tuple]]] = []
+    for index, key in pairs:
+        column = [(index, key)]
+        apart = []
+        for other in columns:
+            if any(index == i or key == k for i, k in other):
+                column += other
+            else:
+                apart.append(other)
+        columns = [*apart, column]
+    return columns
+
+
+def _pairs_in_common_place(
+    column: list[tuple[int, tuple]], places: dict[tuple[int, tuple], list]
+) -> dict[int, tuple]:
+    """The pairs of the place where most bodies of a column have one.
+
+    There are none if bodies are paired differently by another place where
+    as many have one.
+    """
+    pairings = [
+        {
+            index: key
+            for index, key in column
+            if _same_place(places[index, key][part], places[pair][part])
+        }
+        for pair in column
+        for part in range(3)
+    ]
+    best = max(pairings, key=len)
+    if any(
+        len(pairing) == len(best) and pairing != best for pairing in pairings
+    ):
+        return {}
+    return best
+
+
 def _repair_mismatched_references(
     page: dict, components: list[dict]
 ) -> list[dict]:
@@ -2169,6 +2337,7 @@ def decode_components(page: dict) -> tuple[list[dict], set[tuple], set[int]]:
                 _text_key(reference_text),
                 reference_text,
             )
+    _repair_neighbour_references(page, known)
     mismatched = _repair_mismatched_references(page, known)
     _release_shared_references(known)
     for component in known:
