@@ -3806,10 +3806,20 @@ def decode_power_ports(
             if length == 0:
                 continue
             away = (away[0] / length, away[1] / length)
-            bars.append((bar_index, stem_index, midpoint, hot, away))
+            # A bar that is drawn twice has one name.
+            if not any(
+                _point_close(midpoint, place, 0.13)
+                and _point_close(away, way, 0.5)
+                for _bar, _stem, place, _hot, way in bars
+            ):
+                bars.append((bar_index, stem_index, midpoint, hot, away))
 
-    for bar_index, stem_index, midpoint, hot, away in bars:
+    # The texts beyond each bar, and each text's score for the nearest bar.
+    beyond_bars = []
+    least = {}
+    for _bar, _stem, midpoint, _hot, away in bars:
         beyond = []
+        beyond_bars.append(beyond)
         for text in page["texts"]:
             if (
                 text.get("color") != "#000000"
@@ -3819,60 +3829,56 @@ def decode_power_ports(
             score = _supply_name_score(text, midpoint, away)
             if score is not None:
                 beyond.append((score, text))
+                key = _text_key(text)
+                least[key] = min(score, least.get(key, score))
+
+    for (bar_index, stem_index, midpoint, hot, away), beyond in zip(
+        bars, beyond_bars
+    ):
+        # A text that is nearer to another bar is that one's name or none, so
+        # that a bar without a name does not take another's.
+        own = [
+            entry for entry in beyond
+            if entry[0] <= least[_text_key(entry[1])]
+        ]
 
         def distance(entry):
             return _bbox_distance(
                 _curve_bbox({"points": [midpoint]}), _text_bbox(entry[1])
             )
 
-        def is_voltage(entry):
-            return VOLTAGE_SUPPLY_RE.match(entry[1]["text"].strip())
-
         # Values, notes and net labels can begin with a minus sign, too,
         # and the port's own name may be one that is not read, so such a
         # text is the name only if no other text is nearer.
         nearest = min(beyond, key=distance, default=None)
-        if nearest and NEGATIVE_SUPPLY_RE.match(
+        if nearest in own and NEGATIVE_SUPPLY_RE.match(
             nearest[1]["text"].strip()
         ):
             names = [nearest]
         else:
-            names = [
-                entry for entry in beyond
-                if LABEL_RE.match(entry[1]["text"].strip())
-            ]
-            if any(map(is_voltage, beyond)):
-                # A voltage is the name if it is the nearest text that is
-                # neither a part's nor nearer to another bar's place for a
-                # name.  A bar beside a voltage that is not its name takes
-                # no other bar's name instead.
-                own = [
-                    entry for entry in beyond
-                    if all(
-                        score is None or score >= entry[0]
-                        for score in (
-                            _supply_name_score(entry[1], place, way)
-                            for _bar, _stem, place, _hot, way in bars
-                        )
+            # A voltage is the name if it is the nearest of the bar's texts
+            # that are no part's.
+            named = min(
+                (
+                    entry for entry in own
+                    if not _is_part_text(entry[1], part_texts)
+                    and not (
+                        BARE_VOLTAGE_RE.match(entry[1]["text"].strip())
+                        and _part_distance(page, entry[1], part_texts)
+                        <= distance(entry)
                     )
+                ),
+                key=distance,
+                default=None,
+            )
+            if named and VOLTAGE_SUPPLY_RE.match(named[1]["text"].strip()):
+                names = [named]
+            else:
+                names = [
+                    entry for entry in own
+                    if LABEL_RE.match(entry[1]["text"].strip())
+                    and not _is_passive_parameter(entry[1]["text"])
                 ]
-                named = min(
-                    (
-                        entry for entry in own
-                        if not _is_part_text(entry[1], part_texts)
-                        and not (
-                            BARE_VOLTAGE_RE.match(entry[1]["text"].strip())
-                            and _part_distance(page, entry[1], part_texts)
-                            <= distance(entry)
-                        )
-                    ),
-                    key=distance,
-                    default=None,
-                )
-                if named and is_voltage(named):
-                    names = [named]
-                elif is_voltage(nearest):
-                    names = [entry for entry in names if entry in own]
         names = [
             entry for entry in names
             if _text_key(entry[1]) not in consumed_texts

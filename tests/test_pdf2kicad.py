@@ -5125,6 +5125,8 @@ class PowerSymbolTests(unittest.TestCase):
             ("12V", "-12V", "+12V", "-5V_A", "+5V", "-5V"),
             ("+5V", "5V", "-5V", "3V3", "12V", "+12V", "12V_RTN"),
             ("5V", "+5V"),
+            ("VDD1", "VCC3", "P3V3", "V5", "VBAT2", "N12V", "P5V"),
+            ("+5V", "+5V", "VDD1", "+5V", "-5V", "-5V"),
         ):
             for way in self.SUPPLY_WAYS:
                 dx, dy = (0.0, 2.54) if way in ("left", "right") else (
@@ -5148,13 +5150,51 @@ class PowerSymbolTests(unittest.TestCase):
 
     def test_supply_drawn_twice_does_not_take_the_next_name(self):
         positive = self.supply("+12V", 30.0, 22.54, "right")
-        for name in ("-12V", "12V", "12V_RTN"):
+        for name in ("-12V", "12V", "12V_RTN", "+5V", "VDD1"):
             first = self.supply(name, 30.0, 20.0, "right")
             with self.subTest(name=name):
                 self.assertEqual(
                     self.supply_ports(first, first, positive),
                     ({(30.0, 20.0): name, (30.0, 22.54): "+12V"},
                      {name, "+12V"}),
+                )
+
+    def test_supply_drawn_twice_takes_one_text(self):
+        # Nor does it take a net label or a part's value.
+        loose = [
+            self.printed("SYN_OUT", x, y)
+            for x in (27.0, 33.0) for y in (17.0, 23.0)
+        ]
+        for name in ("+5V", "-5V", "5V", "VRAIL_A"):
+            for way in self.SUPPLY_WAYS:
+                supply = self.supply(name, 30.0, 20.0, way)
+                for shift in (0.0, 0.05, -0.05):
+                    point = (30.0 + shift, 20.0 + shift)
+                    again = self.supply(" ", *point, way)
+                    with self.subTest(name=name, way=way, shift=shift):
+                        self.assertEqual(
+                            self.supply_ports(supply, again, texts=loose),
+                            ({(30.0, 20.0): name}, {name}),
+                        )
+                        self.assertEqual(
+                            self.supply_ports(again, supply, texts=loose),
+                            ({point: name}, {name}),
+                        )
+
+    def test_supplies_whose_bars_coincide_keep_their_names(self):
+        # One points up and the other down, and the names are beside them.
+        upper, _text = self.supply(" ", 30.0, 20.0, "up")
+        lower, _text = self.supply(" ", 30.0, 17.46, "down")
+        supplies = [
+            (upper, self.printed("+5V", 32.5, 18.1)),
+            (lower, self.printed("VDD1", 32.5, 19.4)),
+        ]
+        for step in (1, -1):
+            with self.subTest(step=step):
+                self.assertEqual(
+                    self.supply_ports(*supplies[::step]),
+                    ({(30.0, 20.0): "+5V", (30.0, 17.46): "VDD1"},
+                     {"+5V", "VDD1"}),
                 )
 
     def test_supply_without_a_name_does_not_take_a_voltage_next_to_it(self):
@@ -5250,6 +5290,122 @@ class PowerSymbolTests(unittest.TestCase):
                     ),
                     ({(30.0, 20.0): name}, {name}),
                 )
+
+    def test_supply_without_a_name_does_not_take_the_one_next_to_it(self):
+        for name in ("+5V", "-5V", "5V", "VDD1", "P3V3", "V5", "VRAIL_A"):
+            for way in self.SUPPLY_WAYS:
+                dx, dy = (0.0, 2.54) if way in ("left", "right") else (
+                    2.54, 0.0
+                )
+                for side in (1, -1):
+                    supplies = [
+                        self.supply(name, 30.0, 20.0, way),
+                        self.supply(
+                            " ", 30.0 + side * dx, 20.0 + side * dy, way
+                        ),
+                    ]
+                    for step in (1, -1):
+                        with self.subTest(
+                            name=name, way=way, side=side, step=step
+                        ):
+                            self.assertEqual(
+                                self.supply_ports(*supplies[::step]),
+                                ({(30.0, 20.0): name}, {name}),
+                            )
+
+    def test_supply_without_a_name_between_two_takes_neither(self):
+        for names in (("+5V", "VDD1"), ("VCC3", "VCC3"), ("12V", "-12V")):
+            for way in self.SUPPLY_WAYS:
+                dx, dy = (0.0, 2.54) if way in ("left", "right") else (
+                    5.08, 0.0
+                )
+                last = (30.0 + 2 * dx, 20.0 + 2 * dy)
+                supplies = [
+                    self.supply(names[0], 30.0, 20.0, way),
+                    self.supply(" ", 30.0 + dx, 20.0 + dy, way),
+                    self.supply(names[1], *last, way),
+                ]
+                for order in ((0, 1, 2), (1, 2, 0), (2, 1, 0)):
+                    with self.subTest(names=names, way=way, order=order):
+                        self.assertEqual(
+                            self.supply_ports(
+                                *(supplies[item] for item in order)
+                            ),
+                            ({(30.0, 20.0): names[0], last: names[1]},
+                             {*names}),
+                        )
+
+    def test_supply_without_a_name_takes_none_of_one_of_another_way(self):
+        # The name is beyond both bars, and nearer to its own.
+        for x, y, way in (
+            (25.0, 17.2, "right"), (35.0, 17.2, "left"), (30.0, 12.0, "down"),
+            (28.0, 19.5, "up"),
+        ):
+            supplies = [
+                self.supply("VRAIL_A", 30.0, 20.0),
+                self.supply(" ", x, y, way),
+            ]
+            for step in (1, -1):
+                with self.subTest(way=way, step=step):
+                    self.assertEqual(
+                        self.supply_ports(*supplies[::step]),
+                        ({(30.0, 20.0): "VRAIL_A"}, {"VRAIL_A"}),
+                    )
+
+    def test_supply_without_a_name_stays_graphics(self):
+        unnamed, _text = self.supply(" ", 30.0, 20.0)
+        lines, text = self.supply("+5V", 32.54, 20.0)
+        consumed_texts, consumed_lines = set(), set()
+        ports = pdf2kicad.decode_power_ports(
+            {
+                "lines": [*unnamed, *lines],
+                "texts": [text, self.printed("X7R", 27.5, 17.0)],
+            },
+            [wire(30.0, 20.0, 30.0, 24.0), wire(32.54, 20.0, 32.54, 24.0)],
+            consumed_texts,
+            consumed_lines,
+        )
+        self.assertEqual(
+            [(port["name"], port["point"]) for port in ports],
+            [("+5V", (32.54, 20.0))],
+        )
+        self.assertEqual(consumed_texts, {pdf2kicad._text_key(text)})
+        self.assertEqual(consumed_lines, {2, 3})
+
+    def test_name_printed_twice_is_the_one_of_one_bar(self):
+        lines, text = self.supply("VRAIL_A", 30.0, 20.0)
+        again = {**text, "x": text["x"] + 0.1, "x1": text["x1"] + 0.1}
+        supplies = [(lines, text), self.supply(" ", 32.54, 20.0)]
+        for step in (1, -1):
+            with self.subTest(step=step):
+                self.assertEqual(
+                    self.supply_ports(*supplies[::step], texts=[again]),
+                    ({(30.0, 20.0): "VRAIL_A"}, {"VRAIL_A"}),
+                )
+
+    def test_parameter_of_a_part_is_no_supply_name(self):
+        # A dielectric, and the mark of a capacitor's positive pin.
+        for value in ("X5R", "X7R", "C0G", "NP0", "Y5V", "x7r", "+"):
+            for x, y in ((30.0, 17.4), (32.5, 16.0), (26.0, 18.0)):
+                with self.subTest(value=value, x=x, y=y):
+                    self.assertEqual(
+                        self.supply_ports(
+                            self.supply(" ", 30.0, 20.0),
+                            texts=[self.printed(value, x, y)],
+                        ),
+                        ({}, set()),
+                    )
+            # A name is farther from the bar.
+            lines, _text = self.supply(" ", 30.0, 20.0)
+            for name in ("+5V", "VDD1", "V5"):
+                with self.subTest(value=value, name=name):
+                    self.assertEqual(
+                        self.supply_ports(
+                            (lines, self.printed(name, 30.0, 15.5)),
+                            texts=[self.printed(value, 31.2, 18.6)],
+                        ),
+                        ({(30.0, 20.0): name}, {name}),
+                    )
 
     def test_long_name_with_a_minus_sign_is_nearer_than_the_next_name(self):
         # The middle of the long name is farther away than the short name's.

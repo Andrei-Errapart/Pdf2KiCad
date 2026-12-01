@@ -29,8 +29,9 @@ OrCAD off-page ports become native KiCad global labels. Their connector
 direction controls the KiCad orientation so the label body extends away from
 and attaches to its wire or bus, and the consumed PDF text/chevron is omitted
 from residual graphics. Compact filled connection dots become native KiCad
-junctions. A supply bar takes the name printed beyond it, which may begin with
-a sign or a digit (`-12V`, `3V3`) if nothing else is nearer. A ground triangle
+junctions. A supply bar takes the name printed beyond it that is nearer to no
+other bar, which may begin with a sign or a digit (`-12V`, `3V3`) if nothing
+else is nearer. A ground triangle
 takes the name below its apex, and is GND if there is none or it may be another
 object's text. A port of any name points as its glyph does.
 Recovered PDF text uses its source bold/italic style and an
