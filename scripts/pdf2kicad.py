@@ -101,6 +101,12 @@ GLOBAL_LABEL_PAGE_REFERENCE_RE = pdf_dump.GLOBAL_LABEL_PAGE_REFERENCE_RE
 MECHANICAL_REF_RE = re.compile(r"^(?:SCR|SP)\d+[A-Z]?$")
 MULTI_UNIT_REF_RE = re.compile(r"^([A-Z]{1,4}\d+)([A-Z])$")
 MERGED_PASSIVE_PREFIX_RE = re.compile(r"^(FB|R|C|L)(\d.*)$", re.IGNORECASE)
+# What follows the prefix in a note: 14: 10K 1%, or a second designator, as in
+# 14, 1% R15 or 14/R15.  Package codes have four digits: 10K/R0603, 1u/C1206.
+PASSIVE_NOTE_RE = re.compile(
+    r"^\d+(?:[:;]|,(?!\d))"
+    r"|(?<![A-Za-z0-9])(?:FB|R|C|L)[1-9]\d{0,2}[A-Z]?(?![A-Za-z0-9])"
+)
 PAPER_SCALES = {
     # Capture's standard "fit to A4" print factors.  A3 is reduced to 70%,
     # rather than the mathematically exact sqrt(1/2), in the supplied PDFs.
@@ -596,7 +602,7 @@ def _split_merged_reference_values(page: dict) -> None:
             additions.extend(pieces[1:])
             continue
         match = MERGED_PASSIVE_PREFIX_RE.match(original)
-        if not match:
+        if not match or PASSIVE_NOTE_RE.search(match.group(2)):
             continue
         prefix, tail = match.group(1).upper(), match.group(2)
         digit_count = len(tail) - len(tail.lstrip("0123456789"))

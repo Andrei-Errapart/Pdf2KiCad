@@ -42,7 +42,8 @@ native KiCad bus entries, and Capture no-connect crosses become native KiCad
 no-connect markers. Disconnected passive strokes, rectangles, and curves are
 absorbed into their symbols; one-pin symbols also hide generated pin numbers.
 Adjacent reference/value fields coalesced into one PDF text span are split
-before recovery, values printed directly below rectangular IC bodies are
+before recovery, but not notes that hold two designators, values
+printed directly below rectangular IC bodies are
 associated with those bodies, and connector pin labels that resemble
 designators remain pins rather than becoming bodyless components. A designator
 that several bodies claim stays with one that has pins, or else with the

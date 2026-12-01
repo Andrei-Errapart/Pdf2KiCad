@@ -3506,6 +3506,66 @@ class SemanticRecoveryTests(unittest.TestCase):
             [text["text"] for text in page["texts"]],
         )
 
+    def _split_merged(self, value, flavor, *others):
+        page = {
+            "flavor": flavor,
+            "lines": [],
+            "texts": [
+                {
+                    "text": text, "color": "#000000", "x": 10.0, "x1": 30.0,
+                    "y": 10.0 + 5.0 * row, "y1": 11.0 + 5.0 * row,
+                    "size": 1.0, "angle": 0,
+                }
+                for row, text in enumerate([value, *others])
+            ],
+        }
+        pdf2kicad._split_merged_reference_values(page)
+        values = [text["text"] for text in page["texts"]]
+        return [values[0], *values[1 + len(others):]]
+
+    def test_notes_that_begin_with_a_designator_are_not_split(self):
+        # What follows the first digits is no value (Pdf2KiCad-85o).
+        for note in (
+            "R34, 1% R35", "R34,1% R35", "R34-R37 0R", "R34 - R37 0R",
+            "R34/R35", "R34/R35B 4K7", "R34+R35 1%", "R34 (R35 10K)",
+            "C62-C65 1u/16V", "L21/L22 10%", "FB11,FB12 220R",
+            "C62=C63+1/10W", "R34 and R35 1%",
+            "R34: 10K 1%", "R34; 10K", "R34, 10K/0603", "C62:1u/16V",
+        ):
+            for flavor in ("capture", "altium"):
+                # An Altium text is split at a space after a designator.
+                if flavor == "altium" and note.startswith("R34 "):
+                    continue
+                for others in ((), ("R3", "C6"), ("R34", "C62", "L21")):
+                    with self.subTest(
+                        note=note, flavor=flavor, others=others
+                    ):
+                        self.assertEqual(
+                            self._split_merged(note, flavor, *others), [note]
+                        )
+
+    def test_merged_values_are_split_beside_texts_of_a_notes_shape(self):
+        for merged, parts in (
+            ("R3410K/0603", ["R34", "10K/0603"]),
+            ("R3410K, 1%", ["R34", "10K, 1%"]),
+            ("R344,7K/0603", ["R34", "4,7K/0603"]),
+            ("R341R5/0603", ["R34", "1R5/0603"]),
+            ("R3410K/R0603", ["R34", "10K/R0603"]),
+            ("C621u/C1206", ["C62", "1u/C1206"]),
+            ("C621u/16V/X7R", ["C62", "1u/16V/X7R"]),
+            ("C6210p/C0G", ["C62", "10p/C0G"]),
+            ("L2110u/L1210", ["L21", "10u/L1210"]),
+            ("FB11220R/25%", ["FB11", "220R/25%"]),
+        ):
+            for flavor in ("capture", "altium"):
+                with self.subTest(merged=merged, flavor=flavor):
+                    self.assertEqual(
+                        self._split_merged(
+                            merged, flavor, "R35", "C63", "L22", "FB12"
+                        ),
+                        parts,
+                    )
+
     def test_human_passive_value_wins_over_manufacturer_ordering_code(self):
         capacitor_reference = self.semantic_text(
             "C417", 10.0, 10.0, 11.0, 14.0, 90
